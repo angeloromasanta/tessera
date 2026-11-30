@@ -1089,15 +1089,20 @@ export const pollConfigured = (el?: Pick<PollElement, 'service'>): boolean => po
 
 const LECTURER_STORE = 'tessera-lecturer-key'
 
+// Held in memory too: a locked-down classroom PC may refuse storage, and a key
+// typed there must still last for the talk.
+let lecturerMem = ''
+
 export function lecturerKey(): string {
   try {
-    return localStorage.getItem(LECTURER_STORE) ?? ''
+    return localStorage.getItem(LECTURER_STORE) ?? lecturerMem
   } catch {
-    return '' // storage blocked (file:// in some browsers)
+    return lecturerMem // storage blocked (file:// in some browsers)
   }
 }
 
 export function setLecturerKey(key: string): void {
+  lecturerMem = key.trim()
   try {
     const v = key.trim()
     if (v) localStorage.setItem(LECTURER_STORE, v)

@@ -11,7 +11,7 @@ import { chartSnapshotSvg, mountChart } from './charts'
 import type { TesseraDoc, GradientFill, PollElement, ShapeElement, Slide, SlideElement } from './model'
 import { morphKey, precedingPoll, quizStats, ratingScale, ratingStats, tallyChoices } from './model'
 import { applyElementFrame, gradientLineCoords, renderPollAsk, renderPollBars, renderPollBody, renderSlide, summaryHtml } from './render'
-import { activityPageWithTexts, claimSession, ensureLecturerKey, fetchPoll, publishActive, publishActivityHtml, summarizePoll, type PollAnswer } from './poll'
+import { activityPageWithTexts, askForLecturerKey, claimSession, ensureLecturerKey, fetchPoll, publishActive, publishActivityHtml, setOnLecturerKey, summarizePoll, type PollAnswer } from './poll'
 import { paintSpeaker, setSpeakerWindow, speakerIdleBody, speakerWindow } from './screens'
 import { t } from './i18n'
 import { frameMsg, msgKind } from './legacy'
@@ -548,6 +548,7 @@ export function startPresentation(
     if (exited) return
     exited = true
     stopLive?.()
+    setOnLecturerKey(null)
     clearTimeout(liveTimer)
     // measurements are keyed by slide INDEX, so they'd be wrong for the next
     // show if the deck was edited in between — never carry them across
@@ -703,6 +704,14 @@ export function startPresentation(
       toggleFullscreen()
       return
     }
+    // K: enter the lecturer key on the slide, without leaving the show
+    if ((ev.key === 'k' || ev.key === 'K') && !ev.ctrlKey && !ev.metaKey && deckUsesPolls(doc)) {
+      ev.preventDefault()
+      ev.stopPropagation()
+      releaseEmbedFocus()
+      void askForLecturerKey(deckPollService(doc))
+      return
+    }
     if (ev.key === 'm' || ev.key === 'M') {
       ev.preventDefault()
       ev.stopPropagation()
@@ -828,9 +837,9 @@ export function startPresentation(
   for (const sl of doc.slides) sigs.set(sl.id, slideSig(sl))
   let liveTimer = 0
   const refresh = () => {
-    if (exited || !opts.live) return
+    if (exited) return
     if (!deckReady) { liveTimer = window.setTimeout(refresh, 300); return }
-    doc = opts.live.doc()
+    if (opts.live) doc = opts.live.doc()
     const nextDeckSig = deckSig(doc)
     const all = nextDeckSig !== shownDeckSig
     shownDeckSig = nextDeckSig
@@ -900,6 +909,13 @@ export function startPresentation(
     deck.layout()
     updateSpeaker()
   }
+  // Figures carry the lecturer key from when they were drawn, so a key entered
+  // mid-show redraws them, and the room's join code is claimed again.
+  setOnLecturerKey(() => {
+    shownDeckSig = ''
+    refresh()
+    if (deckUsesPolls(doc) && doc.poll?.session) void claimSession(doc.poll.session, { el: { service: deckPollService(doc) } })
+  })
   const stopLive = opts.live?.on(() => {
     clearTimeout(liveTimer)
     liveTimer = window.setTimeout(refresh, 250)

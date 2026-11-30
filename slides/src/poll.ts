@@ -80,21 +80,95 @@ async function presenterFetch(url: string, init: RequestInit & { headers?: Recor
   }
 }
 
+/** Called after a key the service accepts is entered (present mode redraws its
+ *  figures, which carry the key). */
+let onKeyEntered: (() => void) | null = null
+export function setOnLecturerKey(fn: (() => void) | null): void { onKeyEntered = fn }
+
+let asking: { box: HTMLElement; done: Promise<boolean>; close: (ok: boolean) => void } | null = null
+let askDismissed = false
+
 /**
  * Ask for the key and remember it, then let the caller retry.
  *
- * Runs at most once per failed action: the alternative is a talk that stops
- * dead on a 401 the presenter has no way to answer. Returns false when they
- * dismiss it, and the original error is then shown as normal.
+ * The box is drawn inside the page, never `window.prompt`: a browser dialog
+ * drops fullscreen, and leaving fullscreen ends the show. Concurrent asks share
+ * one box. Resolves false when they dismiss it, and the original error is then
+ * shown as normal. An `auto` ask (not a press) stays quiet after a dismissal.
  */
-function askForLecturerKey(): boolean {
-  const entered = globalThis.prompt?.(
-    t('This deck’s poll service needs the lecturer key to run audience questions. Enter it once — it is remembered on this computer and never saved into the deck.'),
-    lecturerKey(),
-  )
-  if (entered == null) return false
-  setLecturerKey(entered)
-  return !!entered.trim()
+export function askForLecturerKey(service?: string, auto = false): Promise<boolean> {
+  if (typeof document === 'undefined') return Promise.resolve(false)
+  if (asking && !asking.box.isConnected) asking.close(false) // its show ended
+  if (asking) return asking.done
+  if (auto && askDismissed) return Promise.resolve(false)
+  const before = lecturerKey()
+  const box = document.createElement('div')
+  box.className = 'tessera-keybox'
+  const form = document.createElement('form')
+  const label = document.createElement('label')
+  label.textContent = t('Lecturer key')
+  const input = document.createElement('input')
+  input.type = 'password'
+  input.autocomplete = 'off'
+  input.placeholder = t('Paste the key for this poll service')
+  const msg = document.createElement('p')
+  msg.textContent = t('This deck’s poll service needs the lecturer key to run audience questions. Enter it once — it is remembered on this computer and never saved into the deck.')
+  const row = document.createElement('div')
+  const cancel = document.createElement('button')
+  cancel.type = 'button'
+  cancel.textContent = t('Cancel')
+  const ok = document.createElement('button')
+  ok.type = 'submit'
+  ok.textContent = t('Save')
+  row.append(cancel, ok)
+  label.append(input)
+  form.append(label, msg, row)
+  box.append(form)
+
+  let resolve!: (ok: boolean) => void
+  const done = new Promise<boolean>((r) => { resolve = r })
+  const close = (accepted: boolean) => {
+    if (asking?.box !== box) return
+    asking = null
+    window.removeEventListener('keydown', onKey, true)
+    box.remove()
+    askDismissed = !accepted
+    if (!accepted) setLecturerKey(before)
+    resolve(accepted)
+    if (accepted) onKeyEntered?.()
+  }
+  // Window capture runs before the show's own document-level keys, so typing
+  // "f" or a space in the box is typing, not a command.
+  const onKey = (ev: KeyboardEvent) => {
+    if (!box.contains(ev.target as Node)) return
+    ev.stopPropagation()
+    if (ev.key === 'Escape') { ev.preventDefault(); close(false) }
+  }
+  asking = { box, done, close }
+  window.addEventListener('keydown', onKey, true)
+  for (const name of ['click', 'pointerdown', 'mousedown', 'touchstart', 'touchend']) {
+    box.addEventListener(name, (e) => e.stopPropagation())
+  }
+  cancel.addEventListener('click', () => close(false))
+  form.addEventListener('submit', async (ev) => {
+    ev.preventDefault()
+    const entered = input.value.trim()
+    if (!entered) { input.focus(); return }
+    setLecturerKey(entered)
+    ok.disabled = true
+    msg.textContent = t('Checking the service…')
+    const status = await checkLecturerKey(service, true)
+    ok.disabled = false
+    if (status?.required && !status.ok) {
+      msg.textContent = t('This service requires a key and the one saved here is wrong.')
+      input.select()
+      return
+    }
+    close(true)
+  })
+  ;(document.fullscreenElement ?? document.querySelector('.tessera-present-overlay') ?? document.body).append(box)
+  input.focus()
+  return done
 }
 
 /** True when the service refused for want of a key. */
@@ -172,9 +246,7 @@ export async function ensureLecturerKey(service?: string): Promise<boolean> {
   // panel last looked.
   const status = await checkLecturerKey(service, true)
   if (!status || !status.required || status.ok) return true
-  if (!askForLecturerKey()) return false
-  const after = await checkLecturerKey(service, true)
-  return !after || after.ok
+  return askForLecturerKey(service)
 }
 
 /** A fetch failure from a `file://` page is indistinguishable from a dead
@@ -239,7 +311,7 @@ export async function summarizePoll(el: PollElement, signal?: AbortSignal): Prom
   try {
     r = await send()
     // A deliberate button press, so it is the right moment to ask for the key.
-    if (isLocked(r) && askForLecturerKey()) r = await send()
+    if (isLocked(r) && await askForLecturerKey(pollHost(el))) r = await send()
   } catch (e) {
     throw netError(e)
   }
@@ -264,7 +336,7 @@ export async function clearResponses(el: PollElement): Promise<Response> {
   const send = () => presenterFetch(url, { method: 'DELETE' })
   try {
     const r = await send()
-    if (isLocked(r) && askForLecturerKey()) return await send()
+    if (isLocked(r) && await askForLecturerKey(pollHost(el))) return await send()
     return r
   } catch (e) {
     throw netError(e)
@@ -411,7 +483,7 @@ export async function publishActivityHtml(el: PollElement, html: string): Promis
     // This one fires on entering the slide, not on a press — but an activity
     // that never publishes is a room full of "not ready yet", so it is worth
     // the one interruption rather than a silent dead end.
-    if (isLocked(r) && askForLecturerKey()) r = await send()
+    if (isLocked(r) && await askForLecturerKey(pollHost(el), true)) r = await send()
   } catch (e) {
     throw netError(e)
   }
@@ -442,7 +514,7 @@ export async function claimSession(
       body: JSON.stringify({ s: code, claim: true }),
     })
     let r = await send()
-    if (isLocked(r) && opts.force && askForLecturerKey()) r = await send()
+    if (isLocked(r) && opts.force && await askForLecturerKey(host)) r = await send()
     if (!r.ok) throw new Error(await readError(r))
     const d = await r.json() as { existed?: boolean }
     return { ok: true, existed: !!d.existed }
@@ -499,7 +571,7 @@ export async function publishActive(
     // on EVERY slide change, and a dialog per slide would be unusable — the
     // presenter is told once, when they press something, and after that the
     // stored key makes the rest of the talk work.
-    if (isLocked(r) && opts.force && askForLecturerKey()) r = await send()
+    if (isLocked(r) && opts.force && await askForLecturerKey(host)) r = await send()
     if (!r.ok) throw new Error(await readError(r))
     return true
   } catch (e) {

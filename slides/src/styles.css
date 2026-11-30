@@ -951,6 +951,29 @@ body.ed-col-resizing, body.ed-thumbcol-resizing { cursor: col-resize; user-selec
 }
 .tessera-present-toast.show { opacity: 1; }
 
+/* the lecturer key, asked for on the slide: a browser dialog would end fullscreen */
+.tessera-keybox {
+  position: fixed; inset: 0; z-index: 100001; display: grid; place-items: center;
+  background: rgb(10 16 28 / 0.45); cursor: default;
+}
+.tessera-keybox form {
+  width: min(440px, 90vw); box-sizing: border-box; padding: 24px; border-radius: 14px; background: #fff; color: #16202e;
+  font: 400 14px/1.45 system-ui, sans-serif; box-shadow: 0 18px 60px rgb(0 0 0 / 0.35);
+}
+.tessera-keybox label { display: block; font-weight: 600; font-size: 17px; }
+.tessera-keybox input {
+  display: block; width: 100%; box-sizing: border-box; margin-top: 10px; padding: 10px 12px;
+  font: 400 16px system-ui, sans-serif; color: #16202e; background: #fff; border: 1px solid #9aa4b2; border-radius: 8px;
+}
+.tessera-keybox p { margin: 12px 0 16px; }
+.tessera-keybox form > div { display: flex; justify-content: flex-end; gap: 8px; }
+.tessera-keybox button {
+  padding: 8px 16px; border-radius: 8px; border: 1px solid #9aa4b2; background: #fff; color: #16202e;
+  font: 500 14px system-ui, sans-serif; cursor: pointer;
+}
+.tessera-keybox button[type=submit] { background: #214a9f; border-color: #214a9f; color: #fff; }
+.tessera-keybox button:disabled { opacity: 0.5; }
+
 /* the "+N" overflow pill — widens to fit the count, opens the Live panel */
 
 .ed-remote-layer {
