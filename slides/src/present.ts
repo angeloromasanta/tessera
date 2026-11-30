@@ -218,10 +218,6 @@ export function startPresentation(
   let speaker: Window | null = null
   let speakerTimer = 0
   let speakerStart = 0
-  // opening the speaker popup drops the main window out of OS fullscreen on most
-  // browsers; this guards the fullscreenchange handler so that bounce doesn't
-  // end the show (see onFsChange).
-  let openingSpeaker = false
   // Reveal reports valid indices only after initialize(). The speaker view can
   // be opened (from the editor) before that, so gate any deck.getIndices() read
   // and re-populate once the deck is ready.
@@ -347,10 +343,7 @@ export function startPresentation(
       speaker.focus()
       return
     }
-    // guard the whole open + fullscreen-restore dance: the popup makes the
-    // browser leave fullscreen, and without this that would end the show
     const wasFullscreen = document.fullscreenElement === overlay
-    openingSpeaker = true
     // ADOPT a window the editor already opened (the clean two-gesture path:
     // opened in its own gesture, never fought fullscreen for this click's
     // activation, never trapped in the fullscreen Space). Only open a fresh one —
@@ -363,7 +356,7 @@ export function startPresentation(
       speaker = window.open('', 'tessera-speaker', 'width=1200,height=800')
       speakerAdopted = false
     }
-    if (!speaker) { openingSpeaker = false; console.warn('[tessera-speaker] popup blocked — allow pop-ups for this site'); return }
+    if (!speaker) { console.warn('[tessera-speaker] popup blocked — allow pop-ups for this site'); return }
     setSpeakerWindow(speaker)
     ;(window as unknown as Record<string, unknown>).__tesseraSpeaker = speaker // diagnostics
     const d = speaker.document
@@ -486,7 +479,6 @@ export function startPresentation(
       // drag them to a second screen to keep the slides fullscreen.)
       document.exitFullscreen?.().catch(() => {})
     }
-    window.setTimeout(() => { openingSpeaker = false }, 500)
   }
 
   // Real fullscreen (F toggles; Present enters it by default). The overlay
@@ -529,14 +521,10 @@ export function startPresentation(
     if (document.fullscreenElement) document.exitFullscreen().catch(() => {})
     else enterFullscreen()
   }
-  // leaving fullscreen — Esc, F, the browser's own UI, an OS gesture —
-  // ends the show outright; it never drops into tab-fill mode. (Tab mode
-  // is only ever entered deliberately, via the small present button.)
-  let wentFullscreen = false
-  const onFsChange = () => {
-    if (document.fullscreenElement === overlay) wentFullscreen = true
-    else if (wentFullscreen && !exited && !openingSpeaker) exit('fullscreen')
-  }
+  // Leaving fullscreen never ends the show: a browser dialog or a locked-down PC
+  // can drop it at any moment. The show goes on filling the tab; F returns to
+  // fullscreen, and Esc there ends the show.
+  const onFsChange = () => deck.layout()
   document.addEventListener('fullscreenchange', onFsChange)
   if (opts.fullscreen !== false) enterFullscreen()
   // If the editor already opened notes on the second screen, go live on that
