@@ -2,6 +2,11 @@
 
 ## Unreleased
 
+- **A link can go back.** `link: "@back"` returns to the slide the show was on
+  before this one, so one slide (a live site, a glossary) can be reached from
+  anywhere and left again. Flipping between a slide and its states keeps the
+  way back.
+
 - **The live link edits the deck.** `publish.py live` used to serve a mirror:
   whatever was changed in it (a slide deleted, a text retyped) came back at
   the next sync, and a request typed on a slide added there was dropped. Now

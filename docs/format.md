@@ -133,7 +133,7 @@ Every element carries the common `ElementBase` fields, plus type-specific ones.
 | `opacity` | `number` | `0..1`. |
 | `shadow?` | `ShadowSpec \| ShadowSpec[]` | Drop shadow(s): `{ x?, y?, blur, color }`. An array stacks (e.g. elevation + glow). Follows the element's alpha shape. |
 | `fx?` | `Fx` | Presentation behaviour — runs in present mode only (see [`fx`](#fx-presentation-effects)). |
-| `link?` | `string` | While presenting, clicking jumps to this slide id. |
+| `link?` | `string` | While presenting, clicking jumps to this slide id. `"@back"` returns to the slide shown before this one (a slide and its states count as one; with nothing before it, the previous slide). A shell from before `@back` ignores it. |
 | `group?` | `string` | Semantic group tag — hover focus + multi-element present behaviours target it. |
 | `groupId?` | `string` | *Editor* grouping (select/move as one). Distinct from `group`. |
 | `showOnHover?` | `string` | In-slide hover reveal: visible only while an element whose `group` equals this value is hovered (with `slide.hover.type='reveal'`). |
@@ -371,7 +371,7 @@ All `fx` behaviour runs in **present mode only**.
 
 A slide with `stateOf: "<parent-id>"` is a hidden variant of its parent:
 
-- Skipped by linear navigation. Reached only by element `link`s.
+- Skipped by linear navigation. Reached only by element `link`s (`link: "@back"` leaves for the slide the show came from).
 - While on a state, `ArrowLeft` returns to the parent, `ArrowRight` continues
   *past* it.
 - If it shares element ids with its parent (or a sibling state) and the

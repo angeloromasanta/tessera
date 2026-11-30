@@ -84,7 +84,8 @@ export interface ElementBase {
           speeds?: number[]
         }
   }
-  /** while presenting, clicking this element jumps to the slide with this id */
+  /** while presenting, clicking this element jumps to the slide with this id;
+   *  '@back' ({@link BACK_LINK}) returns to the slide shown before this one */
   link?: string
   /** semantic group tag — hover focus and multi-element behaviours target it */
   group?: string
@@ -834,6 +835,9 @@ export const uid = (prefix = 'el') =>
 
 export const FONT_STACK =
   "-apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, Helvetica, Arial, sans-serif"
+
+/** An element `link` with this value goes back instead of to a slide id. */
+export const BACK_LINK = '@back'
 
 /**
  * An element's effective morph key: the `morphId` override when set, else its

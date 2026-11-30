@@ -377,7 +377,8 @@ in the editor"). Figure text a person retyped is the embed's `texts` (below).
   slide entry. For full-bleed photos: image at 0,0,1280,720 + a scrim rect
   + text on top. Never combine entrance tweens with motion-path loops.
 - **Loops**: `fx: { loop: { type: "dash-march" | "motion-path", ... } }`.
-- **Interactivity**: element `link: "<slide-id>"` jumps on click; a slide
+- **Interactivity**: element `link: "<slide-id>"` jumps on click, and
+  `link: "@back"` returns to the slide shown before this one; a slide
   with `stateOf: "<parent-id>"` is a hidden variant reached only by links
   (arrow keys skip it, ← returns to parent). Give clickable things a padded
   transparent rect as the hit target, not the text itself.

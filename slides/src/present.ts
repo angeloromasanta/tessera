@@ -9,7 +9,7 @@ import 'reveal.js/dist/reveal.css'
 import { anim, resetXform } from './anim'
 import { chartSnapshotSvg, mountChart } from './charts'
 import type { TesseraDoc, GradientFill, PollElement, ShapeElement, Slide, SlideElement } from './model'
-import { morphKey, precedingPoll, quizStats, ratingScale, ratingStats, tallyChoices } from './model'
+import { BACK_LINK, morphKey, precedingPoll, quizStats, ratingScale, ratingStats, tallyChoices } from './model'
 import { applyElementFrame, gradientLineCoords, renderPollAsk, renderPollBars, renderPollBody, renderSlide, summaryHtml } from './render'
 import { activityPageWithTexts, askForLecturerKey, claimSession, ensureLecturerKey, fetchPoll, publishActive, publishActivityHtml, setOnLecturerKey, summarizePoll, type PollAnswer } from './poll'
 import { paintSpeaker, setSpeakerWindow, speakerIdleBody, speakerWindow } from './screens'
@@ -121,6 +121,18 @@ export function startPresentation(
       if (walked(i)) return true
     }
     return false
+  }
+  // `link: "@back"`: the slide the show was on before this one. A slide and its
+  // states count as one place, so flipping between states keeps the way back.
+  let cameFrom: string | null = null
+  const placeOf = (id: string | undefined) => {
+    const s = doc.slides.find((x) => x.id === id)
+    return s?.stateOf && doc.slides.some((x) => x.id === s.stateOf) ? s.stateOf : s?.id
+  }
+  const goBack = () => {
+    const idx = doc.slides.findIndex((s) => s.id === cameFrom)
+    if (idx >= 0) deck.slide(idx, 0)
+    else goPrev() // nothing visited before, or it was removed
   }
   const visibleIndex = (i: number) => doc.slides.slice(0, i + 1).filter((s) => !s.stateOf && !s.hidden).length
   let visibleTotal = 0
@@ -749,6 +761,7 @@ export function startPresentation(
     if (!to) return
     // a live edit moved the slide on screen to another index: nothing to play
     if (from === to) { updateSpeaker(); return }
+    if (from && placeOf(from.dataset.slideId) !== placeOf(to.dataset.slideId)) cameFrom = from.dataset.slideId ?? null
     const fromIdx = from ? [...slidesEl.children].indexOf(from) : -1
     const toIdx = [...slidesEl.children].indexOf(to)
     releaseEmbedFocus() // however we got here — a click, a swipe, the speaker view
@@ -804,6 +817,12 @@ export function startPresentation(
     if ((ev.target as HTMLElement).closest('a[href]')) return
     const target = (ev.target as HTMLElement).closest<HTMLElement>('[data-link]')
     if (!target) return
+    if (target.dataset.link === BACK_LINK) {
+      ev.preventDefault()
+      ev.stopPropagation()
+      goBack()
+      return
+    }
     const idx = doc.slides.findIndex((s) => s.id === target.dataset.link)
     if (idx >= 0) {
       ev.preventDefault()
