@@ -12,13 +12,14 @@
     '.bx-nav-btn{position:absolute;left:12px;bottom:12px;z-index:2147483000;width:40px;height:40px;border:0;' +
     'background:rgba(20,33,61,.55);color:#fff;font:20px/40px Arial,sans-serif;cursor:pointer;opacity:.45;padding:0}' +
     '.bx-nav-btn:hover,.bx-nav-btn:focus-visible,.bx-nav-open .bx-nav-btn{opacity:1;outline:none}' +
-    '.bx-nav-dl{left:58px;width:auto;padding:0 14px 0 10px;font:13px/40px Arial,sans-serif;text-decoration:none;display:flex;align-items:center;gap:7px}' +
-    '@media(max-width:700px){.bx-nav-dl{padding:0 11px}.bx-nav-dl span{display:none}}' +
+    // above the slide-list button, inside the slide's left margin: beside it, it covered the footer
+    '.bx-nav-dl{bottom:58px;width:auto;min-width:40px;padding:0 12px;box-sizing:border-box;font:13px/40px Arial,sans-serif;text-decoration:none;display:flex;align-items:center;gap:8px;opacity:.8}' +
+    '.bx-nav-dl span{display:none}.bx-nav-dl:hover span,.bx-nav-dl:focus-visible span,.bx-nav-open .bx-nav-dl span{display:inline}' +
     '.bx-nav-pane{position:absolute;left:0;top:0;bottom:0;z-index:2147482999;width:min(340px,86vw);background:#fff;' +
     'color:#14213d;border-right:1px solid #d9dee7;display:none;flex-direction:column;font:14px/1.35 Arial,Helvetica,sans-serif;text-align:left}' +
     '.bx-nav-open .bx-nav-pane{display:flex}' +
     '.bx-nav-head{padding:16px 16px 12px;font-size:12px;letter-spacing:.12em;text-transform:uppercase;color:#5b6577;border-bottom:1px solid #d9dee7}' +
-    '.bx-nav-list{flex:1;overflow-y:auto;padding:0 0 64px}' +
+    '.bx-nav-list{flex:1;overflow-y:auto;padding:0 0 110px}' +
     '.bx-nav-item{display:flex;gap:12px;width:100%;border:0;border-bottom:1px solid #eef1f5;background:none;color:inherit;' +
     'font:inherit;text-align:left;padding:10px 16px;cursor:pointer}' +
     '.bx-nav-item:hover{background:#f4f6fa}' +
