@@ -1,4 +1,4 @@
-// Slide list for a presentation-only deck export. Injected by export_deck.py
+// Slide list and download button for a presentation-only deck export. Injected by export_deck.py
 // as its own script, outside the document block. It reads the document the
 // player publishes (window.tessera.doc) and jumps through the player's own link
 // contract: a click on any [data-link="<slide id>"] inside .slides.
@@ -12,6 +12,8 @@
     '.bx-nav-btn{position:absolute;left:12px;bottom:12px;z-index:2147483000;width:40px;height:40px;border:0;' +
     'background:rgba(20,33,61,.55);color:#fff;font:20px/40px Arial,sans-serif;cursor:pointer;opacity:.45;padding:0}' +
     '.bx-nav-btn:hover,.bx-nav-btn:focus-visible,.bx-nav-open .bx-nav-btn{opacity:1;outline:none}' +
+    '.bx-nav-dl{left:58px;width:auto;padding:0 14px 0 10px;font:13px/40px Arial,sans-serif;text-decoration:none;display:flex;align-items:center;gap:7px}' +
+    '@media(max-width:700px){.bx-nav-dl{padding:0 11px}.bx-nav-dl span{display:none}}' +
     '.bx-nav-pane{position:absolute;left:0;top:0;bottom:0;z-index:2147482999;width:min(340px,86vw);background:#fff;' +
     'color:#14213d;border-right:1px solid #d9dee7;display:none;flex-direction:column;font:14px/1.35 Arial,Helvetica,sans-serif;text-align:left}' +
     '.bx-nav-open .bx-nav-pane{display:flex}' +
@@ -40,6 +42,25 @@
       if (t && !/\{\{/.test(t) && (e.fontSize || 0) > size) { best = t; size = e.fontSize || 0 }
     })
     return best || slide.id
+  }
+
+  function fileName(doc) {
+    var t = plain(doc.title).replace(/[\/:*?"<>|]+/g, ' ').replace(/\s+/g, ' ').trim().replace(/[. ]+$/, '')
+    return (t || 'slides') + '.html'
+  }
+  // The deck is one file, so the page's own address is the download. Nothing to
+  // offer when the file is already on the reader's disk (file://).
+  function downloadLink(doc) {
+    if (!/^https?:$/.test(location.protocol)) return null
+    var a = document.createElement('a')
+    a.className = 'bx-nav-btn bx-nav-dl'
+    a.href = location.pathname + location.search
+    a.download = fileName(doc)
+    a.title = 'Download these slides (one HTML file, opens in any browser)'
+    a.setAttribute('aria-label', 'Download these slides')
+    a.innerHTML = '<svg width="16" height="16" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.8" aria-hidden="true">' +
+      '<path d="M8 2v8M4.5 7 8 10.5 11.5 7M2.5 13.5h11"/></svg><span>Download</span>'
+    return a
   }
 
   var open = false
@@ -106,15 +127,18 @@
       if (on) mark()
     }
     btn.addEventListener('click', function () { setOpen(!open) })
+    var dl = downloadLink(doc)
     // The show listens on the overlay for swipes and clicks: keep ours to ourselves.
     ;['click', 'pointerdown', 'mousedown', 'touchstart', 'touchend', 'wheel'].forEach(function (type) {
-      ;[btn, pane].forEach(function (el) {
+      ;[btn, pane, dl].forEach(function (el) {
+        if (!el) return
         el.addEventListener(type, function (ev) { ev.stopPropagation() })
       })
     })
     overlay.appendChild(style)
     overlay.appendChild(pane)
     overlay.appendChild(btn)
+    if (dl) overlay.appendChild(dl)
     overlay.__bxNav = { setOpen: setOpen }
     if (open) setOpen(true)
   }

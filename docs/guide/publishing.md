@@ -43,8 +43,9 @@ link is wanted, or an agent makes the copy.
 Written to `$DECK_DIR/build/publish/<deck>-students.html`, then uploaded.
 The source is never changed. The copy:
 
-- opens straight into the show (`readonly`), with the slide-list pane (☰,
-  `$T/nav.js`), on this repo's current player shell
+- opens straight into the show (`readonly`), with the slide-list pane (☰)
+  and a Download button that saves the file (`$T/nav.js`; the button shows only
+  on a web address), on this repo's current player shell
   (`$TESSERA/slides/dist-single`, so build the shell first if it is stale);
 - has its own `docId`, and no `collab`, `agentNotes` or poll configuration;
 - drops hidden slides, drill-down (`stateOf`) slides and their chips, and the
