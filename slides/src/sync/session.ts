@@ -153,8 +153,10 @@ export class SyncSession {
   state!: SyncState
   /** the document as last diffed or received (cloneData: strings shared) */
   private shadow: TesseraDoc = null as unknown as TesseraDoc
+  private static MAX_LOG = 5000
   private docId = ''
   private log: Op[] = []
+  private logKeys = new Set<string>()
   private transports: Transport[] = []
   private peersMap = new Map<string, Peer>()
   private applying = false
@@ -199,10 +201,14 @@ export class SyncSession {
     this.state.adopt(doc)
     this.shadow = cloneData(doc)
     this.log = []
+    this.logKeys.clear()
     this.peersMap.clear()
     this.emitPeers()
     for (const tr of this.transports) tr.close()
-    this.transports = [new BroadcastTransport(this.docId, (f) => this.onFrame(f))]
+    this.transports = []
+    if (typeof BroadcastChannel !== 'undefined') {
+      try { this.transports = [new BroadcastTransport(this.docId, (f) => this.onFrame(f))] } catch { /* unavailable */ }
+    }
     this.hello() // announces + (for restored forks) broadcasts the state snapshot
     if (this.heartbeat) clearInterval(this.heartbeat)
     this.heartbeat = window.setInterval(() => {
@@ -231,6 +237,19 @@ export class SyncSession {
     }, DIFF_DEBOUNCE_MS)
   }
 
+  private appendLog(ops: Op[]) {
+    for (const op of ops) {
+      const k = `${op.a}\u0000${op.s}`
+      if (this.logKeys.has(k)) continue
+      this.logKeys.add(k)
+      this.log.push(op)
+    }
+    if (this.log.length > SyncSession.MAX_LOG) {
+      const drop = this.log.splice(0, this.log.length - SyncSession.MAX_LOG)
+      for (const op of drop) this.logKeys.delete(`${op.a}\u0000${op.s}`)
+    }
+  }
+
   /** diff now (also called before presence-relevant transitions) */
   flush() {
     if (this.applying) return
@@ -244,7 +263,7 @@ export class SyncSession {
     }
     this.shadow = cloneData(this.store.doc)
     if (!ops.length) return
-    this.log.push(...ops)
+    this.appendLog(ops)
     this.broadcast({ t: 'ops', a: this.actor, ops })
   }
 
@@ -338,7 +357,7 @@ export class SyncSession {
       this.diffTimer = null
       this.flush()
     }
-    for (const op of ops) if (!this.log.some((o) => o.a === op.a && o.s === op.s)) this.log.push(op)
+    this.appendLog(ops)
     // Ops buffered behind a gap may be released by this batch, and they are
     // not in it: then the scope cannot be known, and everything repaints.
     const scope = this.state.gappedActors.length ? { slides: null, list: true } : opsScope(ops)

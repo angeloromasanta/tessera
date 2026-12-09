@@ -10,11 +10,12 @@
 
 import { preflight, json, badCode, getBlob } from './_lib.js'
 
-const SANDBOX = 'sandbox allow-scripts allow-popups allow-modals allow-forms'
+const HTML_CSP = "sandbox allow-scripts allow-popups allow-modals allow-forms; default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; img-src data:; font-src data:; connect-src 'none'; frame-ancestors 'none'"
+const TEXT_CSP = "sandbox; default-src 'none'; frame-ancestors 'none'"
 const DOC_SERVE = {
-  'text/html': { type: 'text/html; charset=utf-8', csp: SANDBOX },
-  'text/markdown': { type: 'text/plain; charset=utf-8', csp: SANDBOX },
-  'text/plain': { type: 'text/plain; charset=utf-8', csp: SANDBOX },
+  'text/html': { type: 'text/html; charset=utf-8', csp: HTML_CSP },
+  'text/markdown': { type: 'text/plain; charset=utf-8', csp: TEXT_CSP },
+  'text/plain': { type: 'text/plain; charset=utf-8', csp: TEXT_CSP },
 }
 
 export default async function handler(req, res) {
@@ -50,6 +51,7 @@ export default async function handler(req, res) {
     if (req.method === 'HEAD') return res.end()
     return res.end(blob.body)
   } catch (e) {
-    return json(res, 500, { error: String(e?.message ?? e) })
+    console.error('blob:', e)
+    return json(res, 500, { error: 'internal server error' })
   }
 }

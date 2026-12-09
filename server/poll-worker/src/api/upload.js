@@ -16,9 +16,9 @@
 // DELETE /api/poll?c=CODE clears images along with answers.
 
 import {
-  preflight, json, body, badCode,
-  MAX_UPLOAD_BYTES, UPLOAD_TYPES, MAX_DOC_BYTES, DOC_TYPES, MAX_ANSWERS,
-  putBlob, listBlobIds, getPoll,
+  preflight, json, body, badCode, codeFrom, hasLecturer, originOf,
+  MAX_UPLOAD_BYTES, UPLOAD_TYPES, MAX_DOC_BYTES, DOC_TYPES, MAX_ANSWERS, MAX_DO_BLOB_BYTES,
+  putBlobChecked,
 } from './_lib.js'
 
 /** `data:image/jpeg;base64,…` — the shape canvas.toDataURL() produces, which
@@ -30,7 +30,8 @@ export default async function handler(req, res) {
   if (req.method !== 'POST') return json(res, 405, { error: 'method not allowed' })
 
   const b = body(req)
-  const code = String(b.code ?? '').trim().toLowerCase()
+  const { mismatch, code } = codeFrom(req, b)
+  if (mismatch) return json(res, 400, { error: 'code mismatch' })
   if (badCode(code)) return json(res, 400, { error: 'bad code' })
 
   const m = DATA_URL.exec(String(b.dataUrl ?? '').trim())
@@ -68,16 +69,14 @@ export default async function handler(req, res) {
   }
 
   try {
-    // Closed like /api/answer: no pictures into a bucket whose talk is over.
-    if ((await getPoll(code))?.closed) return json(res, 403, { error: 'This question is closed.', closed: true })
-    // Same backstop as answers: the write path is open to anyone holding the
-    // code, so a bucket has to have a bottom.
-    const existing = await listBlobIds(code)
-    if (existing.length >= MAX_ANSWERS) {
-      return json(res, 429, { error: 'this poll is full' })
-    }
-
-    const id = await putBlob(code, bytes, mime)
+    const r = await putBlobChecked(code, bytes, mime, {
+      maxCount: MAX_ANSWERS,
+      maxBytes: MAX_DO_BLOB_BYTES,
+      requirePoll: true,
+      lecturer: hasLecturer(req),
+    })
+    if (r.status !== 200) return json(res, r.status, r.body)
+    const id = r.id
     // Absolute, because the answer carrying it is read by a slide on some other
     // origin — a relative path would resolve against whatever opened the deck.
     const origin = originOf(req)
@@ -88,15 +87,7 @@ export default async function handler(req, res) {
       url: `${origin}/api/blob?c=${encodeURIComponent(code)}&id=${encodeURIComponent(id)}`,
     })
   } catch (e) {
-    return json(res, 500, { error: String(e?.message ?? e) })
+    console.error('upload:', e)
+    return json(res, 500, { error: 'internal server error' })
   }
-}
-
-/** Where this deployment answers. Behind Vercel the original host is in
- *  x-forwarded-*; PUBLIC_ORIGIN overrides for a custom domain. */
-function originOf(req) {
-  if (process.env.PUBLIC_ORIGIN) return process.env.PUBLIC_ORIGIN.replace(/\/+$/, '')
-  const proto = String(req.headers['x-forwarded-proto'] ?? 'https').split(',')[0].trim()
-  const host = String(req.headers['x-forwarded-host'] ?? req.headers.host ?? '').split(',')[0].trim()
-  return host ? `${proto}://${host}` : ''
 }

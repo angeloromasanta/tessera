@@ -57,17 +57,26 @@ if (envelope) {
 async function passwordGate() {
   const gate = document.createElement('div')
   gate.className = 'ed-pwgate'
-  gate.innerHTML =
-    `<div class="ed-pwcard"><div class="ed-pwmark">🔒</div>` +
-    `<h1>${t('This file is encrypted.')}</h1>` +
-    `<p>${t('Enter password to open this deck')}</p>` +
-    `<input type="password" autocomplete="current-password">` +
-    `<button>${t('Unlock')}</button><div class="ed-pwerr"></div></div>`
+  const card = document.createElement('div')
+  card.className = 'ed-pwcard'
+  const mark = document.createElement('div')
+  mark.className = 'ed-pwmark'
+  mark.textContent = '🔒'
+  const h1 = document.createElement('h1')
+  h1.textContent = t('This file is encrypted.')
+  const p = document.createElement('p')
+  p.textContent = t('Enter password to open this deck')
+  const input = document.createElement('input')
+  input.type = 'password'
+  input.autocomplete = 'current-password'
+  const button = document.createElement('button')
+  button.textContent = t('Unlock')
+  const err = document.createElement('div')
+  err.className = 'ed-pwerr'
+  card.append(mark, h1, p, input, button, err)
+  gate.appendChild(card)
   document.body.appendChild(gate)
   document.getElementById('tessera-splash')?.remove()
-  const input = gate.querySelector('input')!
-  const button = gate.querySelector('button')!
-  const err = gate.querySelector<HTMLElement>('.ed-pwerr')!
   const tryUnlock = async () => {
     const pass = input.value
     if (!pass) return

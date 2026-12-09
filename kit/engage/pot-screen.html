@@ -563,7 +563,7 @@ function start() {
   $('c-aon').onclick = () => setSetting('aon', !cur().set.aon);
   g.onState(sync); g.onMoves(sync); g.onPlayers(sync);
   setInterval(sync, 1500);
-  window.TESSERA_REFIT = render;
+  window.TESSERA_REFIT = () => { lastTitle = ''; lastView = ''; render(); };
   render();
 
   // ── sample mode (no service: the poster, the page on its own): 12 simulated phones play two rounds

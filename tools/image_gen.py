@@ -63,7 +63,9 @@ def generate(prompt, model, aspect, resolution, key):
     elif it.get("url", "").startswith("data:"):
         raw = base64.b64decode(it["url"].split(",", 1)[1])
     elif it.get("url"):
-        raw = urllib.request.urlopen(it["url"], timeout=120).read()
+        dl = urllib.request.Request(it["url"], headers={"User-Agent": config.USER_AGENT})
+        with urllib.request.urlopen(dl, timeout=120) as img_r:
+            raw = img_r.read()
     else:
         sys.exit("unrecognised image payload: " + json.dumps(it)[:300])
     mt = it.get("media_type") or it.get("mime_type") or "image/png"

@@ -155,7 +155,7 @@ it when you rebuild or re-embed ([figures.md](figures.md), "Editable labels").
 
 - **Whole deck:**
   `md_to_deck.py --check deck.md && md_to_deck.py deck.md -o deck.html`,
-  then `node $TESSERA/scripts/stamp-agent-notes.mjs deck.html`. The spec
+  then `node $TESSERA/scripts/stamp-agent-notes.mjs deck.html` (pass `--notes <module>` — or set `TESSERA_AGENT_NOTES` in `.env` — when stamping a branded deck). The spec
   format, and the three ways it loses text silently (a wrapped bullet, a slide
   field after a `###`, a wrapped value whose next line starts with `word:`),
   are in [reference/SLIDE_SPEC.md](reference/SLIDE_SPEC.md). **Run `--check`

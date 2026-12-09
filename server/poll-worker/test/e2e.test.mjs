@@ -81,6 +81,9 @@ try {
 
   // --- an image: upload, serve, count against the bucket ---
   const png = 'data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg=='
+  // Unauthenticated upload to a non-existent poll is refused (H5)
+  const freshCode = ('u' + run + 'z').slice(0, 8)
+  assert.equal((await post(`/api/upload?c=${freshCode}`, { code: freshCode, dataUrl: png })).status, 403)
   r = await post(`/api/upload?c=${C}`, { code: C, dataUrl: png })
   assert.equal(r.status, 200)
   const up1 = await r.json()
@@ -124,11 +127,11 @@ try {
   d = await (await get(`/api/session?s=${S}`)).json()
   assert.equal(d.exists, false); assert.equal(d.active, null)
   assert.equal((await post('/api/session', { s: S, active: { code: C, kind: 'choice', question: 'Pick', options: ['A', 'B'] } })).status, 401)
-  r = await post('/api/session', { s: S, active: { code: C, kind: 'choice', question: 'Pick', options: ['A', 'B'], secret: 'dropped' } }, true)
+  r = await post('/api/session', { s: S, active: { code: C, kind: 'choice', question: 'Pick', options: ['A', 'B'], multi: true, secret: 'dropped' } }, true)
   assert.equal(r.status, 200)
   assert.ok(await room.waitFor((m) => m.includes('changed')), 'changed after the speaker moved')
   d = await (await get(`/api/session?s=${S}`)).json()
-  assert.equal(d.exists, true); assert.equal(d.active.code, C); assert.deepEqual(d.active.options, ['A', 'B']); assert.equal(d.active.secret, undefined)
+  assert.equal(d.exists, true); assert.equal(d.active.code, C); assert.deepEqual(d.active.options, ['A', 'B']); assert.equal(d.active.multi, true); assert.equal(d.active.secret, undefined)
   // a chosen name; one that is already a poll's code is refused
   assert.equal((await (await post('/api/session', { s: 'grp-' + run, claim: true }, true)).json()).existed, false)
   assert.equal((await post('/api/session', { s: C, claim: true }, true)).status, 409)
@@ -172,10 +175,14 @@ try {
   assert.equal(d.count, 0); assert.equal(d.question, 'What?')
   assert.equal((await fetch(up1.url)).status, 404)
 
-  // --- bad input ---
+  // --- bad input & security guards ---
   assert.equal((await post('/api/answer', { code: 'BAD CODE', text: 'x' })).status, 400)
   assert.equal((await post('/api/answer', { code: C, text: '' })).status, 400)
+  assert.equal((await post(`/api/answer?c=${C}`, { code: 'other99', text: 'x' })).status, 400, 'mismatched URL and body code')
+  assert.equal((await post(`/api/answer?c=${C}`, { text: 'url-only' })).status, 200, 'query ?c= fallback when body omits code')
   assert.equal((await get('/api/nothing')).status, 404)
+  assert.equal((await get('/api/constructor')).status, 404, 'prototype property must not match ROUTES')
+  assert.equal((await get('/api/toString')).status, 404)
   assert.equal((await fetch(BASE + '/api/poll?c=' + C, { method: 'OPTIONS' })).status, 204)
 
   live.ws.close(); room.ws.close()

@@ -16,7 +16,7 @@
 // It is capped hard regardless: a small payload, a known shape, nothing stored
 // that is not echoed straight back.
 
-import { preflight, json, body, badCode, badSession, denyLecturer, getPoll, getSession, getSessionCached, setSession } from './_lib.js'
+import { preflight, json, body, badCode, badSession, sessionFrom, denyLecturer, getPoll, getSession, getSessionCached, setSession } from './_lib.js'
 
 /** Options a phone can reasonably render as buttons. Beyond this it is a list
  *  nobody reads from row 12 of a lecture hall. */
@@ -28,7 +28,7 @@ const MAX_QUESTIONS = 20
 /** Keep only the fields a join page draws, at sizes it can draw. Everything
  *  else the deck might send (prompts, model slugs, service URLs) is dropped —
  *  the session is a display instruction, not a copy of the element. */
-function clean(active) {
+export function clean(active) {
   if (!active || typeof active !== 'object') return null
   const code = String(active.code ?? '').trim().toLowerCase()
   if (badCode(code)) return null
@@ -46,6 +46,7 @@ function clean(active) {
       .map((o) => String(o ?? '').slice(0, 200))
       .filter((o) => o.trim())
       .slice(0, MAX_OPTIONS)
+    if (active.multi) out.multi = true
   }
   // A quiz arrives WITHOUT its right answers — the deck keeps those and marks
   // the picks itself (slides/src/model.ts quizStats). Nothing here knows, or
@@ -98,7 +99,8 @@ export default async function handler(req, res) {
     if (denyLecturer(req, res)) return
 
     const b = body(req)
-    const session = String(b.s ?? '').trim().toLowerCase()
+    const { mismatch, code: session } = sessionFrom(req, b)
+    if (mismatch) return json(res, 400, { error: 'code mismatch' })
     if (badSession(session)) return json(res, 400, { error: 'bad code' })
 
     // `claim`: the deck registers its join code — when the lecturer names it,
@@ -126,6 +128,7 @@ export default async function handler(req, res) {
     await setSession(session, active)
     return json(res, 200, { ok: true, active })
   } catch (e) {
-    return json(res, 500, { error: String(e?.message ?? e) })
+    console.error('session:', e)
+    return json(res, 500, { error: 'internal server error' })
   }
 }

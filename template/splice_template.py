@@ -7,7 +7,7 @@ matrix and the worked embed slides.
 
 Idempotent: re-running replaces what an earlier run put in. Run it after
 changing a figure source. Not while the template is open in the editor (push
-the pages with `slide.py asset` then). Writes TEMPLATE.bak beside the file.
+the pages with `slide.py asset` then). Backs up via deckio.backup() first.
 
 Everything brand- or file-specific comes from the config (default
 template/splice.json, paths relative to the repository root, or to the config
@@ -42,7 +42,6 @@ import base64
 import json
 import random
 import re
-import shutil
 import sys
 from pathlib import Path
 
@@ -56,6 +55,7 @@ MATRIX_AXES = [["Automation", "Augmentation"], ["Use", "Build"]]   # what the sa
 EDIT_HINT = ("Double-click any label in the figure to reword it; "
              "your wording is kept when the figure is rebuilt.")
 sys.path.insert(0, str(ROOT / "tools"))
+import deckio  # noqa: E402
 import legacy  # noqa: E402  (old names: decks written before the rename)
 BLOCK = re.compile(r'(<script type="(?:application/tessera\+json|%s)" id="(?:tessera-doc|%s)">)(.*?)(</script>)'
                    % (re.escape(legacy.DOC_TYPE), re.escape(legacy.DOC_ID)), re.S)
@@ -143,12 +143,16 @@ class Splice:
             el["fx"] = fx
         return el
 
-    def title_elements(self, title: str, sub: str) -> list:
+    def title_elements(self, title: str, sub: str, old_els: list | None = None) -> list:
         navy, tf = self.cfg["navy"], self.cfg["title_font"]
+        swarm = {"id": "cover-swarm", "type": "embed", "x": 0, "y": 0, "w": 1280, "h": 720,
+                 "rotation": 0, "opacity": 1, "radius": 0, "zoom": 1, "liveInEditor": True,
+                 "asset": "page-swarm-cover", "poster": "asset:img-swarm-cover-poster"}
+        old_swarm = next((e for e in (old_els or []) if e.get("id") == "cover-swarm"), None)
+        if old_swarm and old_swarm.get("texts"):
+            swarm["texts"] = json.loads(json.dumps(old_swarm["texts"]))
         return [
-            {"id": "cover-swarm", "type": "embed", "x": 0, "y": 0, "w": 1280, "h": 720,
-             "rotation": 0, "opacity": 1, "radius": 0, "zoom": 1, "liveInEditor": True,
-             "asset": "page-swarm-cover", "poster": "asset:img-swarm-cover-poster"},
+            swarm,
             self.logo(64, 48, 111, 34, navy, {"enter": "fade", "order": 0, "enterDur": 0.8}),
             {"id": "ti-title", "type": "text", "x": 64, "y": 180, "w": 530, "h": 260,
              "rotation": 0, "opacity": 1, "html": title, "fontSize": 58, "fontFamily": tf,
@@ -180,12 +184,13 @@ class Splice:
 
         layout = next(l for l in doc["layouts"] if l["id"] == f"{pre}title")
         layout["background"] = "#FFFFFF"
-        layout["elements"] = self.title_elements("", "")
+        layout["elements"] = self.title_elements("", "", layout.get("elements"))
 
         slides = doc["slides"]
         title = next(s for s in slides if s["id"] == f"sl-{pre}title")
         title["background"] = "#FFFFFF"
-        title["elements"] = self.title_elements("Presentation Title", "Subtitle or presenter name, Date")
+        title["elements"] = self.title_elements("Presentation Title", "Subtitle or presenter name, Date",
+                                                title.get("elements"))
         title["notes"] = cfg.get("title_notes") or TITLE_NOTES
 
         poll = next(s for s in slides if s["id"] == f"sl-{pre}poll")
@@ -193,6 +198,7 @@ class Splice:
         hive_id, matrix_id = f"sl-{pre}poll-hive", f"sl-{pre}poll-matrix"
         old = next((s for s in slides if s["id"] == hive_id), None)
         old_poll = next((e for e in (old or {}).get("elements", []) if e["type"] == "poll"), None)
+        old_em = next((e for e in (old or {}).get("elements", []) if e.get("id") == "em-frame"), None)
         ask = json.loads(json.dumps(next(e for e in poll["elements"] if e["type"] == "poll")))
         ask.update({"x": 72, "y": 150, "w": 400, "h": 400, "opacity": 0, "kind": "open",
                     "question": PLACEHOLDER,
@@ -200,15 +206,18 @@ class Splice:
                     "code": old_poll["code"] if old_poll and valid_code(old_poll["code"]) else new_code()})
         for k in ("options", "multi", "min", "max", "minLabel", "maxLabel"):
             ask.pop(k, None)
+        hive_em = {"id": "em-frame", "type": "embed", "x": 0, "y": 0, "w": 1280, "h": 720,
+                   "rotation": 0, "opacity": 1, "radius": 0, "asset": "page-hive-cluster",
+                   "poster": "asset:img-hive-cluster-poster", "liveInEditor": True,
+                   "keepPollOpen": True}
+        if old_em and old_em.get("texts"):
+            hive_em["texts"] = json.loads(json.dumps(old_em["texts"]))
         hive = {
             "id": hive_id, "name": "12b · Open question, clustered live",
             "background": "#FFFFFF", "transition": "morph", "notes": cfg.get("hive_notes") or HIVE_NOTES,
             "elements": [
                 ask,
-                {"id": "em-frame", "type": "embed", "x": 0, "y": 0, "w": 1280, "h": 720,
-                 "rotation": 0, "opacity": 1, "radius": 0, "asset": "page-hive-cluster",
-                 "poster": "asset:img-hive-cluster-poster", "liveInEditor": True,
-                 "keepPollOpen": True},
+                hive_em,
                 *[json.loads(json.dumps(furniture[k])) for k in ("logo", "footer", "pageno") if k in furniture],
             ],
         }
@@ -217,6 +226,7 @@ class Splice:
 
         old = next((s for s in slides if s["id"] == matrix_id), None)
         old_poll = next((e for e in (old or {}).get("elements", []) if e["type"] == "poll"), None)
+        old_em = next((e for e in (old or {}).get("elements", []) if e.get("id") == "em-frame"), None)
         ask2 = json.loads(json.dumps(ask))
         ask2["code"] = old_poll["code"] if old_poll and valid_code(old_poll["code"]) else new_code()
         if ask2["code"] == ask["code"]:
@@ -225,7 +235,10 @@ class Splice:
         matrix.update({"id": matrix_id, "name": "12c · Open question on your axes",
                        "notes": cfg.get("matrix_notes") or MATRIX_NOTES})
         matrix["elements"][0] = ask2
+        matrix["elements"][1].pop("texts", None)
         matrix["elements"][1].update({"asset": "page-hive-matrix", "poster": "asset:img-hive-matrix-poster"})
+        if old_em and old_em.get("texts"):
+            matrix["elements"][1]["texts"] = json.loads(json.dumps(old_em["texts"]))
         slides[:] = [s for s in slides if s["id"] != matrix["id"]]
         slides.insert(slides.index(hive) + 1, matrix)
 
@@ -304,11 +317,9 @@ def read_doc(path: Path):
 
 
 def write_doc(path: Path, raw: str, m, doc: dict, backup: bool = True) -> None:
-    body = json.dumps(doc, ensure_ascii=False, separators=(",", ":")).replace("<", "\\u003c")
-    json.loads(body)  # the block must still parse
     if backup and path.exists():
-        shutil.copyfile(path, path.with_name(path.name + ".bak"))
-    path.write_text(raw[: m.start(2)] + body + raw[m.end(2):], encoding="utf-8", newline="")
+        deckio.backup(path)
+    deckio.write_deck_atomic(path, raw, doc)
 
 
 def load_config(p: Path) -> dict:

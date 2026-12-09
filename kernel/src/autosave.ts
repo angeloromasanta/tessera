@@ -37,10 +37,10 @@ let dbPromise: Promise<IDBDatabase | null> | null = null
 
 function openDb(): Promise<IDBDatabase | null> {
   if (dbPromise) return dbPromise
+  if (typeof indexedDB === 'undefined') return Promise.resolve(null)
+  let req: IDBOpenDBRequest
+  try { req = indexedDB.open(DB_NAME, DB_VERSION) } catch { return Promise.resolve(null) }
   dbPromise = new Promise((resolve) => {
-    if (typeof indexedDB === 'undefined') { resolve(null); return }
-    let req: IDBOpenDBRequest
-    try { req = indexedDB.open(DB_NAME, DB_VERSION) } catch { resolve(null); return }
     req.onupgradeneeded = () => {
       const db = req.result
       if (!db.objectStoreNames.contains(RECOVERY)) db.createObjectStore(RECOVERY, { keyPath: 'docId' })
@@ -50,7 +50,8 @@ function openDb(): Promise<IDBDatabase | null> {
       }
     }
     req.onsuccess = () => resolve(req.result)
-    req.onerror = () => resolve(null)
+    req.onerror = () => { dbPromise = null; resolve(null) }
+    req.onblocked = () => { dbPromise = null; resolve(null) }
   })
   return dbPromise
 }
@@ -61,9 +62,21 @@ function tx<T>(store: string, mode: IDBTransactionMode, fn: (s: IDBObjectStore) 
     return new Promise<T | null>((resolve) => {
       let t: IDBTransaction
       try { t = db.transaction(store, mode) } catch { resolve(null); return }
-      const req = fn(t.objectStore(store))
-      req.onsuccess = () => resolve(req.result as T)
+      let req: IDBRequest<T>
+      try { req = fn(t.objectStore(store)) } catch { resolve(null); return }
+      let result: T | null = null
+      let ok = false
+      req.onsuccess = () => {
+        result = req.result as T
+        ok = true
+        if (mode !== 'readwrite') resolve(result)
+      }
       req.onerror = () => resolve(null)
+      if (mode === 'readwrite') {
+        t.oncomplete = () => resolve(ok ? result : null)
+        t.onabort = () => resolve(null)
+        t.onerror = () => resolve(null)
+      }
     })
   })
 }
@@ -127,9 +140,33 @@ export async function getRecovery(docId: string): Promise<Snapshot | null> {
   return (await tx<Snapshot>(RECOVERY, 'readonly', (s) => s.get(docId))) ?? null
 }
 
+async function deleteLegacy(store: string, docId: string, index?: string): Promise<void> {
+  const old = await openLegacyDb(DB_NAME)
+  if (!old || !old.objectStoreNames.contains(store)) return
+  await new Promise<void>((resolve) => {
+    try {
+      const t = old.transaction(store, 'readwrite')
+      const s = t.objectStore(store)
+      if (index) {
+        const req = s.index(index).openCursor(IDBKeyRange.only(docId))
+        req.onsuccess = () => {
+          const cur = req.result
+          if (cur) { cur.delete(); cur.continue() }
+        }
+      } else {
+        s.delete(docId)
+      }
+      t.oncomplete = () => resolve()
+      t.onabort = () => resolve()
+      t.onerror = () => resolve()
+    } catch { resolve() }
+  })
+}
+
 export async function clearRecovery(docId: string): Promise<void> {
   await carry(docId)
   await tx(RECOVERY, 'readwrite', (s) => s.delete(docId))
+  await deleteLegacy(RECOVERY, docId)
 }
 
 /** Delete every version-history snapshot for a docId. Used when a deck is
@@ -138,6 +175,7 @@ export async function clearRecovery(docId: string): Promise<void> {
 export async function clearVersions(docId: string): Promise<void> {
   const all = await listVersions(docId)
   await Promise.all(all.map((v) => tx(VERSIONS, 'readwrite', (s) => s.delete(v.id!))))
+  await deleteLegacy(VERSIONS, docId, 'docId')
 }
 
 export async function addVersion(doc: KernelDoc, json?: string, at = Date.now()): Promise<void> {

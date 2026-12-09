@@ -15,7 +15,8 @@
 
 import { spawn, spawnSync } from 'node:child_process'
 import { randomBytes } from 'node:crypto'
-import { existsSync, readFileSync, writeFileSync } from 'node:fs'
+import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
+import { tmpdir } from 'node:os'
 import { dirname, join, resolve } from 'node:path'
 import { createInterface } from 'node:readline'
 import { fileURLToPath } from 'node:url'
@@ -199,7 +200,11 @@ function askHidden(question) {
           process.stdout.write('\n')
           return done(value.trim())
         }
-        if (ch === '\u0003') { process.stdout.write('\n'); process.exit(130) }
+        if (ch === '\u0003') {
+          stdin.setRawMode(false); stdin.pause(); stdin.off('data', onData)
+          process.stdout.write('\n')
+          process.exit(130)
+        }
         if (ch === '\u007f' || ch === '\b') { if (value) { value = value.slice(0, -1); process.stdout.write('\b \b') } continue }
         value += ch
         process.stdout.write('*')
@@ -214,6 +219,10 @@ async function yes(question, dflt = true) {
   return a ? a.startsWith('y') : dflt
 }
 
+export const MIN_KEY_LENGTH = 16
+export function validateKey(key) {
+  return typeof key === 'string' && key.length >= MIN_KEY_LENGTH
+}
 const newKey = () => randomBytes(18).toString('base64url')       // 24 url-safe characters, 144 bits
 const hiddenNote = (v) => `<hidden, ${v.length} characters>`
 
@@ -245,7 +254,7 @@ function envValues(service, subdomain, key) {
 }
 
 function writeEnv(envFile, values) {
-  writeFileSync(envFile.file, updateDotenv(readText(envFile.file), values))
+  writeFileSync(envFile.file, updateDotenv(readText(envFile.file), values), { mode: 0o600 })
   console.log(`  ${envFile.found ? 'updated' : 'created'} ${envFile.file}: ${Object.keys(values).join(', ')}`)
   checkIgnored(envFile.file)
 }
@@ -307,9 +316,15 @@ async function main() {
     key = newKey(); console.log('  generated a new key')
   } else {
     if (saved && await yes(`  Use the lecturer key already in ${saved[0]}?`)) key = saved[1]
-    if (!key) key = await ask('  Type a lecturer key, or press Enter to generate a strong one: ', { hidden: true })
-    if (!key) { key = newKey(); console.log('  generated a new key') }
-    else if (key.length < 12) console.log('  note: a key under 12 characters is easy to guess; anyone with it controls your polls.')
+    while (!key) {
+      const typed = await ask(`  Type a lecturer key (at least ${MIN_KEY_LENGTH} characters), or press Enter to generate a strong one: `, { hidden: true })
+      if (!typed) { key = newKey(); console.log('  generated a new key'); break }
+      if (!validateKey(typed)) {
+        console.log(`  too short: the lecturer key must be at least ${MIN_KEY_LENGTH} characters (anyone with it controls your polls).`)
+        continue
+      }
+      key = typed
+    }
   }
 
   // 3. .dev.vars
@@ -317,7 +332,7 @@ async function main() {
   if (dry) console.log(`  would set LECTURER_PASSWORD in ${DEV_VARS}`)
   else {
     const had = existsSync(DEV_VARS)
-    writeFileSync(DEV_VARS, updateDotenv(readText(DEV_VARS), { LECTURER_PASSWORD: key }))
+    writeFileSync(DEV_VARS, updateDotenv(readText(DEV_VARS), { LECTURER_PASSWORD: key }), { mode: 0o600 })
     console.log(`  ${had ? 'updated' : 'created'} ${DEV_VARS}`)
   }
 
@@ -326,8 +341,13 @@ async function main() {
   let url = o.url ? fromUrl(o.url).service : ''
   if (dry) {
     console.log('  would run `npm run deploy` (sync, local end-to-end tests, wrangler deploy); now: npx wrangler deploy --dry-run')
-    const r = await run('npx', ['wrangler', 'deploy', '--dry-run', '--outdir', join('dist', 'setup-dry-run')])
-    if (r.code !== 0) fail('wrangler deploy --dry-run failed (see above)')
+    const outDir = mkdtempSync(join(tmpdir(), 'tessera-setup-'))
+    try {
+      const r = await run('npx', ['wrangler', 'deploy', '--dry-run', '--outdir', outDir])
+      if (r.code !== 0) fail('wrangler deploy --dry-run failed (see above)')
+    } finally {
+      rmSync(outDir, { recursive: true, force: true })
+    }
   } else {
     const r = await run('npm', ['run', 'deploy'])
     if (r.code !== 0) {

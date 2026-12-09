@@ -18,10 +18,17 @@ Keys:
 """
 from __future__ import annotations
 
+import contextlib
 import os
+import sys
 from pathlib import Path
 
 import legacy
+
+for _s in (sys.stdout, sys.stderr):
+    if hasattr(_s, "reconfigure"):
+        with contextlib.suppress(ValueError, OSError):
+            _s.reconfigure(encoding="utf-8", errors="replace")
 
 TOOLS = Path(__file__).resolve().parent
 REPO = TOOLS.parent                       # the engine checkout
@@ -95,11 +102,29 @@ def get(key: str, default: str | None = None) -> str:
 
 def flag(key: str) -> bool:
     """A yes/no setting (TESSERA_NO_LIVE=1 and the like)."""
-    return get(key) not in ("", "0", "false", "no")
+    return get(key).strip().lower() not in ("", "0", "false", "no")
 
 
 def template() -> Path:
     return Path(get("TESSERA_TEMPLATE")).expanduser()
+
+
+def agent_notes() -> Path | None:
+    """Optional agent-notes module (TESSERA_AGENT_NOTES), resolved from .env's folder."""
+    raw = get("TESSERA_AGENT_NOTES").strip()
+    if not raw:
+        return None
+    p = Path(raw).expanduser()
+    if p.is_absolute():
+        return p
+    f = env_file()
+    return ((f.parent if f else Path.cwd()) / p).resolve()
+
+
+def resolve_deck_entry(p: str | Path) -> Path:
+    """Resolve a path from live/decks.json (relative paths resolve against REPO)."""
+    path = Path(p).expanduser()
+    return path.resolve() if path.is_absolute() else (REPO / path).resolve()
 
 
 def decks_dir() -> Path:

@@ -7,7 +7,7 @@ rules, self-audit) are in [../authoring.md](../authoring.md), edit paths in
 [../editing.md](../editing.md); read this one by section, not whole. The dry
 field-by-field reference is [../../format.md](../../format.md).
 
-**Guide version `__APP_VERSION__`** · format `tessera/slides` (v1). The deck's
+Format `tessera/slides` (v1). The deck's
 `#tessera-doc` JSON is the source of truth; unknown keys are ignored, never fatal.
 
 | section | open it for |

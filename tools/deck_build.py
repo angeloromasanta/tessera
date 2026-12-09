@@ -38,6 +38,8 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 
 import config  # noqa: E402
 import deckio  # noqa: E402
+import md_to_deck  # noqa: E402
+import slide as slide_tool  # noqa: E402
 from md_to_deck import (  # noqa: E402
     CANVAS_H,
     CANVAS_W,
@@ -109,21 +111,9 @@ def insert_at(slides: list, slide: dict, after: str | None,
 def write_deck(tpl: Template, doc: dict, out_path: Path) -> None:
     if (out_path.parent / "build" / f"{out_path.name}.live-source.json").exists():
         raise SystemExit("Live editor is authoritative. Use agent_live.py patch; do not rewrite this deck on disk.")
-    """Same encode as md_to_deck.compile_deck: compact JSON, '<' escaped so
-    an embedded page's own </script> can never close the outer script tag."""
-    payload = json.dumps(doc, ensure_ascii=False, separators=(",", ":"))
-    payload = payload.replace("<", "\\u003c")
-    out = DOC_RE.sub(lambda m: m.group(1) + payload + m.group(3), tpl.html,
-                     count=1)
-    deckio.backup(out_path)
-    out_path.write_text(out, encoding="utf-8")
-
-    # round-trip check: re-extract and re-parse before calling it done
-    check = DOC_RE.search(out)
-    if not check:
-        raise SystemExit("wrote the file but the doc script block is gone "
-                         "— aborting, restore it from build/backups/")
-    json.loads(check.group(2))  # raises if the escaping broke anything
+    with slide_tool.deck_lock(out_path):
+        deckio.backup(out_path)
+        deckio.write_deck_atomic(out_path, tpl.html, doc)
 
 
 def auto_poster(page: Path, title: str, clicks: list[int] | str,
@@ -144,8 +134,10 @@ def auto_poster(page: Path, title: str, clicks: list[int] | str,
 def make_embed_slide(tpl: Template, doc: dict, *, page: Path | None,
                      src: str | None, poster: Path | None, title: str,
                      notes: str, name: str | None, footer: str | None,
-                     sid: str | None, zoom: float | None, live: bool,
+                     sid: str | None, zoom: float | None, live: bool | None,
                      transition: str) -> dict:
+    md_to_deck._TMAP.clear()
+    md_to_deck._TMAP.update(deckio.theme_map(doc))
     assets = Assets(doc, page.parent if page else Path.cwd())
     if footer is None:
         footer = _guess_footer(doc)
@@ -161,8 +153,10 @@ def make_embed_slide(tpl: Template, doc: dict, *, page: Path | None,
     }
     if zoom is not None:
         s.fields["zoom"] = str(zoom)
-    if live:
+    if live is True:
         s.fields["live"] = "yes"
+    elif live is False:
+        s.fields["live"] = "no"
 
     layout, els = build_embed(tpl, s, ctx)
     resolved_sid = sid or next_slide_id(doc)
@@ -244,6 +238,8 @@ def make_poll_slide(tpl: Template, doc: dict, *, fields: dict,
         raise SystemExit("this deck has no `poll` layout — add the poll "
                          "element by hand (see docs/guide/engagement.md) or "
                          "compile against a template that has one")
+    md_to_deck._TMAP.clear()
+    md_to_deck._TMAP.update(deckio.theme_map(doc))
     if footer is None:
         footer = _guess_footer(doc)
     ctx = {"assets": Assets(doc, base), "theme": doc.get("theme", {}),
@@ -337,7 +333,7 @@ def cmd_add_slide(args: argparse.Namespace) -> None:
     slide = make_embed_slide(
         tpl, doc, page=page, src=args.src, poster=poster,
         title=args.title or "", notes=notes or "", name=args.name,
-        footer=args.footer, sid=args.id, zoom=args.zoom, live=bool(args.live),
+        footer=args.footer, sid=args.id, zoom=args.zoom, live=args.live,
         transition=args.transition or "morph")
 
     insert_at(doc["slides"], slide, args.after, args.index)

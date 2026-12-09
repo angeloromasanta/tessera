@@ -46,7 +46,7 @@ both pushes landed in the open editor in about 1.1 s in total.
 6. **Brief and launch.** Launch all agents at once, in the background: one
    message holding every agent call, so they run concurrently. For each, fill
    in [reference/SLIDE_AGENT_BRIEF.md](reference/SLIDE_AGENT_BRIEF.md) with:
-   the TARGET, the real path of `$T` (`{T}`), the agent name, its slide ids,
+   the TARGET, the deck file path (`{deck_file}`), the real path of `$T` (`{T}`), the agent name, its slide ids,
    the deck's accent colour and picture style, what each slide must say
    (content, sources, the material → element choice), and the deck README's
    standing rules. Each agent passes `--agent NAME` on every command (an

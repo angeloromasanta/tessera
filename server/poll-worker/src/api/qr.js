@@ -6,7 +6,7 @@
 // the fallback when this is unreachable.
 
 import QRCode from 'qrcode'
-import { preflight, badSession, cors } from './_lib.js'
+import { preflight, badSession, cors, originOf } from './_lib.js'
 
 const HEX_RE = /^[0-9a-f]{6}$/
 
@@ -25,11 +25,9 @@ export default async function handler(req, res) {
   const fg = String(req.query.fg ?? '').trim().toLowerCase().replace(/^#/, '')
   const dark = HEX_RE.test(fg) ? `#${fg}` : '#1e2a3a'
 
-  // Prefer the request's own host so a preview deployment, a custom domain and
-  // `vercel dev` each produce a QR that points back at themselves.
-  const proto = String(req.headers['x-forwarded-proto'] ?? 'https').split(',')[0]
-  const host = String(req.headers['x-forwarded-host'] ?? req.headers.host ?? '').split(',')[0]
-  const url = `${proto}://${host}/${code}`
+  // Prefer validated PUBLIC_ORIGIN, else the request's own host.
+  const origin = originOf(req)
+  const url = `${origin}/${code}`
 
   try {
     const svg = await QRCode.toString(url, {
@@ -45,7 +43,8 @@ export default async function handler(req, res) {
     res.setHeader('cache-control', 'public, max-age=31536000, immutable')
     res.status(200).end(svg)
   } catch (e) {
+    console.error('qr:', e)
     res.status(500).setHeader('content-type', 'text/plain')
-    res.end(String(e?.message ?? e))
+    res.end('could not render QR code')
   }
 }

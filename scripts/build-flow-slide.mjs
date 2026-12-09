@@ -114,6 +114,7 @@ const BAR_H = 200
 const MIN_W = 92 // a block narrower than this can't hold its own label
 
 const total = PHASES.reduce((a, p) => a + p.min, 0)
+if (!(total > 0)) throw new Error('--phases: total minutes must be greater than 0')
 const avail = TRACK_W - GAP * (PHASES.length - 1)
 if (avail / PHASES.length < MIN_W) throw new Error(`${PHASES.length} phases don't fit on one track — split the slide`)
 

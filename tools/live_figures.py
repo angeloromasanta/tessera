@@ -95,8 +95,10 @@ def set_fields(block: str, values: dict[str, str | None]) -> str:
         elif pat.search(block):
             block = pat.sub(f"{key}: {val}\n", block, count=1)
         else:
-            m = re.search(r"(?m)^title:.*\n", block) or re.search(r"^.*\n", block)
-            block = block[:m.end()] + f"{key}: {val}\n" + block[m.end():]
+            m = re.search(r"(?m)^title:.*(?:\n|$)", block) or re.search(r"^.*(?:\n|$)", block)
+            head = block[:m.end()]
+            sep = "" if head.endswith("\n") else "\n"
+            block = head + sep + f"{key}: {val}\n" + block[m.end():]
     return block
 
 
@@ -114,7 +116,7 @@ def compile_deck(spec: Path, template: Path) -> None:
 
 
 def run(cmd: list[str]) -> None:
-    r = subprocess.run(cmd, capture_output=True, text=True, encoding="utf-8")
+    r = subprocess.run(cmd, capture_output=True, text=True, encoding="utf-8", errors="replace")
     out = (r.stdout + r.stderr).strip().splitlines()
     print("\n".join("  " + l for l in out[-3:]))
     if r.returncode:
@@ -249,6 +251,8 @@ def cmd_agent(a: argparse.Namespace) -> None:
     codex = shutil.which("codex") or shutil.which("codex.cmd")
     if not codex:
         raise SystemExit("codex CLI not on PATH")
+    if not codex:
+        raise SystemExit("codex CLI not on PATH")
     cmd = [codex, "exec", "-m", a.model, "-c", f"model_reasoning_effort={a.effort}",
            "-s", "workspace-write", "-C", str(WORKSPACE),
            "-o", str(agents / f"{a.name}.result.md"), "-"]
@@ -267,6 +271,8 @@ def cmd_revise(a: argparse.Namespace) -> None:
     spec = Path(a.spec)
     agents = spec.parent / "build" / "agents"
     codex = shutil.which("codex") or shutil.which("codex.cmd")
+    if not codex:
+        raise SystemExit("codex CLI not on PATH")
     n = 1 + len(list(agents.glob(f"{a.name}.rev*.log")))
     poster = spec.parent / "build" / "posters" / f"{a.name}.png"
     feedback = REVISE_PREFIX + Path(a.feedback).read_text(encoding="utf-8")
@@ -345,7 +351,7 @@ def cmd_status(a: argparse.Namespace) -> None:
         page = deck_dir / "build" / "figures" / f"{n}.html"
         age = f"{time.time() - page.stat().st_mtime:6.0f}s ago" if page.exists() else "  missing"
         res = deck_dir / "build" / "agents" / f"{n}.result.md"
-        first = res.read_text(encoding="utf-8").strip().splitlines()[0][:70] if res.exists() else ""
+        first = (res.read_text(encoding="utf-8", errors="replace").strip().splitlines()[:1] or [""])[0][:70] if res.exists() else ""
         print(f"{n:22} {'RUNNING' if n in running else 'idle   '} saved {age}"
               f"{'  LIVE' if n in live else ''}  {first}")
     if live:

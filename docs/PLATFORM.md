@@ -28,7 +28,7 @@ build must keep:
 
 - a `<script type="application/tessera+json" id="tessera-doc">` block that is
   **plaintext** (never inside the compressed payloads), same id, forever;
-- block content that is JSON with `<` escaped as `<` — it can never
+- block content that is JSON with `<` escaped as backslash-`u003c` (`\u003c`) — it can never
   contain `</script>`;
 - the SAME escaping on every other plaintext data block the shell carries
   (`application/tessera+*`, written by `registerShellBlocks` — language packs

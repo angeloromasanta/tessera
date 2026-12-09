@@ -291,11 +291,11 @@ function start() {
     if (busy || !s.phase || s.phase === 'lobby') return;
     if (s.phase === 'question') {
       return s.r === 0 ? publish({ phase: 'lobby', scores: {} }, { moves: [] })
-        : publish(Object.assign({}, s, { phase: 'board', r: s.r - 1, scores: s.before }), { moves: [] });
+        : publish(Object.assign({}, s, { phase: 'board', r: s.r - 1, q: round(s.r - 1), scores: s.before }), { moves: [] });
     }
-    if (s.phase === 'closed') return publish(Object.assign({}, s, { phase: 'question' }), { moves: [`v${s.r}`, `b${s.r}`] });
-    if (s.phase === 'reveal') return publish(Object.assign({}, s, { phase: 'closed', scores: s.before }), { moves: [] });
-    publish(Object.assign({}, s, { phase: 'reveal' }), { moves: [] });
+    if (s.phase === 'closed') return publish(Object.assign({}, s, { phase: 'question', q: round(s.r) }), { moves: [`v${s.r}`, `b${s.r}`] });
+    if (s.phase === 'reveal') return publish(Object.assign({}, s, { phase: 'closed', q: round(s.r), scores: s.before }), { moves: [] });
+    publish(Object.assign({}, s, { phase: s.result ? 'reveal' : 'closed', q: round(s.r) }), { moves: [] });
   };
   function resetGame(now) {
     if (!now && !armed) {
@@ -339,7 +339,7 @@ function start() {
       const have = new Set([...box.querySelectorAll('.chip')].map((c) => c.dataset.pid + (c.classList.contains('kicked') ? 'k' : '')));
       const want = new Set(ps.map((p) => p.pid + (p.kicked ? 'k' : '')));
       if (have.size !== want.size || [...want].some((k) => !have.has(k))) {
-        box.innerHTML = ps.length ? ps.map((p) => `<span class="chip${p.kicked ? ' kicked' : ''}" data-pid="${p.pid}" data-no-edit>${esc(p.name || 'Player')}</span>`).join('')
+        box.innerHTML = ps.length ? ps.map((p) => `<span class="chip${p.kicked ? ' kicked' : ''}" data-pid="${esc(p.pid)}" data-no-edit>${esc(p.name || 'Player')}</span>`).join('')
           : `<span id="empty" data-edit="empty">${esc(T('empty', 'Nobody yet.'))}</span>`;
       }
     }

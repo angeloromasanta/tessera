@@ -18,7 +18,7 @@
 // sockets; state, kick and reset also wake the phones' `&ch=state` sockets.
 
 import {
-  preflight, json, body, badCode, hasLecturer, denyLecturer, playerId,
+  preflight, json, body, badCode, codeFrom, hasLecturer, denyLecturer, playerId,
   gameRead, gameJoin, gameMove, gameState, gameKick, gameReset,
   MAX_NAME_CHARS, MAX_MOVE_CHARS, MAX_STATE_CHARS, MAX_PRIVATE_CHARS, MAX_GAME_PLAYERS,
   GAME_KEY_RE, PLAYER_TOKEN_RE, PID_RE, vary,
@@ -85,7 +85,8 @@ export default async function handler(req, res) {
     if (req.method !== 'POST') return json(res, 405, { error: 'method not allowed' })
 
     const b = body(req)
-    const code = String(b.code ?? req.query.c ?? '').trim().toLowerCase()
+    const { mismatch, code } = codeFrom(req, b)
+    if (mismatch) return json(res, 400, { error: 'code mismatch' })
     if (badCode(code)) return json(res, 400, { error: 'bad code' })
     const op = b.op
 
@@ -156,6 +157,7 @@ export default async function handler(req, res) {
 
     return json(res, 400, { error: 'op must be join, move, state, kick or reset' })
   } catch (e) {
-    return json(res, 500, { error: String(e?.message ?? e) })
+    console.error('game:', e)
+    return json(res, 500, { error: 'internal server error' })
   }
 }

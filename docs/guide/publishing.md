@@ -118,7 +118,7 @@ shape) with `$T/live/sync.js` appended, and reads that file on every request.
 
 - **Run the server**: `$PY $T/live/serve.py`, listening on
   `TESSERA_LIVE_LOCAL` (default `http://127.0.0.1:8000`). `publish.py live`
-  waits for `<local>/<slug>/version` to answer.
+  waits for `<local>/deck/<slug>/version` to answer.
 - **Make it reachable** from a phone with any tunnel or reverse proxy in front
   of that address (a Cloudflare Tunnel, a VPN, your LAN), and set
   `TESSERA_LIVE_URL` to the public base, so the command prints the right link.
@@ -161,7 +161,7 @@ header `X-Key: deck-request`, so no form on another site can write.
 with the same id (`slide.py new --empty`) and the request is recorded on it,
 so the agent builds on it and its reply shows there.
 
-`python scripts/test-live-request.py` checks both write routes on a copy of
+`$PY $TESSERA/scripts/test-live-request.py` checks both write routes on a copy of
 the template.
 
 **Have an agent answer while you type.** With the deck open in an editor on

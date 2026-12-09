@@ -16,6 +16,7 @@ from __future__ import annotations
 
 import argparse
 import base64
+import hashlib
 import json
 import math
 import mimetypes
@@ -28,7 +29,18 @@ from pathlib import Path
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import config  # noqa: E402
 import deckio  # noqa: E402
-from deckio import DOC_RE  # noqa: E402
+from deckio import (  # noqa: E402
+    CODE_ALPHABET,
+    DOC_RE,
+    MATRIX_ASSETS,
+    MATRIX_PAGE,
+    MATRIX_SLIDE,
+    apply_axes,
+    matrix_page,
+    mint_poll_code,
+    parse_axes,
+    parse_quads,
+)
 
 # Colours the compiler adds itself are written in the default template's
 # palette and mapped onto the target template's own (deckio.theme_map), so a
@@ -157,15 +169,22 @@ def parse_spec(text: str) -> tuple[dict, list[Block]]:
     def target() -> Block | None:
         return sub or slide
 
+    in_comment = False
     for raw in lines[i:]:
         line = raw.rstrip()
         stripped = line.strip()
 
+        if in_comment:
+            if "-->" in stripped:
+                in_comment = False
+            continue
         if not stripped:
             last_field = None
             last_bullet = None
             continue
         if stripped.startswith("<!--"):
+            if "-->" not in stripped:
+                in_comment = True
             continue
 
         m = re.match(r"^##\s+([a-z][a-z0-9-]*)\s*$", stripped)
@@ -447,6 +466,18 @@ class Assets:
                 return p
         return None
 
+    def _put_asset(self, prefix: str, stem: str, value: str) -> str:
+        slug = re.sub(r"[^a-zA-Z0-9]+", "-", stem).strip("-").lower()
+        if not slug:
+            slug = hashlib.sha1(value.encode("utf-8")).hexdigest()[:8]
+        store = self.doc.setdefault("assets", {})
+        base = f"{prefix}-{slug}"
+        key, n = base, 2
+        while key in store and store[key] != value:
+            key, n = f"{base}-{n}", n + 1
+        store[key] = value
+        return key
+
     def add(self, rel: str) -> str | None:
         rel = rel.strip()
         if not rel:
@@ -459,8 +490,8 @@ class Assets:
             return None
         blob, mime = optimize(path, self.max_px)
         data = base64.b64encode(blob).decode()
-        key = "img-" + re.sub(r"[^a-zA-Z0-9]+", "-", path.stem).strip("-").lower()
-        self.doc.setdefault("assets", {})[key] = f"data:{mime};base64,{data}"
+        uri = f"data:{mime};base64,{data}"
+        key = self._put_asset("img", path.stem, uri)
         self.cache[rel] = key
         return key
 
@@ -480,8 +511,8 @@ class Assets:
         if path is None:
             print(f"  ! missing page {rel}")
             return None
-        key = "page-" + re.sub(r"[^a-zA-Z0-9]+", "-", path.stem).strip("-").lower()
-        self.doc.setdefault("assets", {})[key] = path.read_text(encoding="utf-8")
+        html = path.read_text(encoding="utf-8")
+        key = self._put_asset("page", path.stem, html)
         self.cache[ck] = key
         return key
 
@@ -1169,7 +1200,12 @@ def build_grid(tpl, s, ctx):
     n = len(items)
     if not n:
         return L, els
-    cols = int(s.get("columns", default=0) or 0) or min(4, max(1, math.ceil(math.sqrt(n))))
+    try:
+        cols = int(s.get("columns", default=0) or 0)
+    except ValueError:
+        cols = 0
+    if cols <= 0:
+        cols = min(4, max(1, math.ceil(math.sqrt(n))))
     rows = math.ceil(n / cols)
     gx, gy = 24, 20
     total_w = 1224 - 56
@@ -1333,9 +1369,16 @@ def build_table(tpl, s, ctx):
     ncol = max(len(r) for r in rows)
     rows = [r + [""] * (ncol - len(r)) for r in rows]
 
-    weights = [float(x) for x in re.findall(r"[\d.]+", s.get("columns"))] \
-        if s.get("columns") else []
-    if len(weights) != ncol:
+    weights: list[float] = []
+    if s.get("columns"):
+        for x in re.findall(r"\d+(?:\.\d+)?", s.get("columns")):
+            try:
+                v = float(x)
+                if v > 0:
+                    weights.append(v)
+            except ValueError:
+                pass
+    if len(weights) != ncol or sum(weights) <= 0:
         # widest column of text gets proportionally more room
         avg = [max(1, sum(len(r[c]) for r in rows) / len(rows)) for c in range(ncol)]
         weights = [max(0.6, min(4.0, a / (sum(avg) / ncol))) for a in avg]
@@ -1386,33 +1429,10 @@ def build_table(tpl, s, ctx):
     return L, els
 
 
-# The app's own alphabet (slides/src/model.ts CODE_ALPHABET): no `s`, so a
-# question code can never be mistaken for a session code, and no characters
-# that get misread off a projector from the back of a room.
-CODE_ALPHABET = "abcdefghjkmnpqrtuvwxy346789"
-
 # The poll service's own ceiling for an `activity` page
 # (server/poll-app/api/_lib.js MAX_ACTIVITY_HTML_CHARS). Generous for a compact
 # single-file mini-app; a page over it is rejected at publish time, on stage.
 MAX_ACTIVITY_HTML_CHARS = 60_000
-
-
-def mint_poll_code(used: set[str]) -> str:
-    """A fresh answer bucket, unique within this deck.
-
-    This used to be a slug of the question text, which quietly broke any deck
-    that asked two similar questions: "What is your biggest challenge?" and
-    "What is your favourite tool?" both slugged to `whatisyo`, so the two
-    slides shared one bucket — the second question showed the first one's
-    answers, and a phone that had answered either was told it had answered
-    both. Random and checked is the only version of this that cannot collide.
-    """
-    rng = random.SystemRandom()
-    while True:
-        code = "".join(rng.choice(CODE_ALPHABET) for _ in range(6))
-        if code not in used:
-            used.add(code)
-            return code
 
 
 HIVE_SLIDE = "poll-hive"     # template slide role: id sl-poll-hive or <...>-poll-hive
@@ -1457,74 +1477,12 @@ def build_hive(tpl, s, ctx, hive):
     return tpl.lay("poll"), els
 
 
-MATRIX_SLIDE = "poll-matrix"  # template slide role: id sl-poll-matrix or <...>-poll-matrix
-MATRIX_PAGE = "page-hive-matrix"
-MATRIX_ASSETS = (MATRIX_PAGE, "img-hive-matrix-poster")
-
-
-def parse_axes(spec) -> list[dict]:
-    """`A | B ; C | D` (or a list of `A | B` strings) -> [{neg, pos, negDef, posDef}].
-    A pole may carry a definition for the rater: `Automation = AI does it for me`."""
-    parts = spec if isinstance(spec, (list, tuple)) else str(spec).split(";")
-    axes = []
-    for part in parts:
-        if not str(part).strip():
-            continue
-        poles = [x.strip() for x in str(part).split("|")]
-        if len(poles) != 2 or not all(poles):
-            raise SystemExit(f"axes: '{part}' — expected 'Left | Right' (low pole | high pole)")
-        (neg, nd), (pos, pd) = [(x.split("=", 1) + [""])[:2] for x in poles]
-        axes.append({"neg": neg.strip()[:40], "pos": pos.strip()[:40],
-                     "negDef": nd.strip()[:200], "posDef": pd.strip()[:200]})
-    if not 1 <= len(axes) <= 2:
-        raise SystemExit("axes: one or two axes (`A | B` or `A | B ; C | D`)")
-    return axes
-
-
-def parse_quads(spec) -> list[str]:
-    q = [x.strip() for x in (spec if isinstance(spec, (list, tuple)) else str(spec).split("|")) if str(x).strip()]
-    if q and len(q) != 4:
-        raise SystemExit("quads: four names, top-left | top-right | bottom-left | bottom-right")
-    return q
-
-
-def matrix_page(page: str, axes: list[dict], quads: list[str] | None = None) -> str:
-    """The hive-matrix page with this slide's axes (and quadrant names) written
-    into its CONFIG. The page's `axes:` / `quads:` lines are the contract."""
-    enc = lambda o: json.dumps(o, ensure_ascii=False, separators=(",", ":")).replace("<", "\\u003c")
-    page, n1 = re.subn(r"^  axes:\[.*\],$", lambda m: f"  axes:{enc(axes)},", page, count=1, flags=re.M)
-    page, n2 = re.subn(r"^  quads:\[.*\],$", lambda m: f"  quads:{enc(quads or [])},", page, count=1, flags=re.M)
-    if (n1, n2) != (1, 1):
-        raise SystemExit("hive-matrix page: CONFIG `axes:` / `quads:` lines not found")
-    return page
-
-
 def matrix_slide(tpl):
     """The template's hive-matrix slide (poll hidden beneath the page), or None."""
     if getattr(tpl, "matrix_override", None):
         return tpl.matrix_override
     return next((sl for sl in tpl.doc.get("slides", []) if _plays(sl["id"], MATRIX_SLIDE)
                  and any(e["type"] == "poll" for e in sl["elements"])), None)
-
-
-def apply_axes(doc: dict, slide: dict, axes: list[dict], quads: list[str] | None = None,
-               base_page: str | None = None) -> str:
-    """Give a hive-matrix slide its own page, `page-hive-matrix-<poll code>`, with
-    these axes. The base is the page its embed shows now (or `base_page`).
-    Returns the asset key."""
-    em = next((e for e in slide["elements"] if e["type"] == "embed"
-               and str(e.get("asset", "")).startswith(MATRIX_PAGE)), None)
-    poll = next((e for e in slide["elements"] if e["type"] == "poll"), None)
-    if not em or not poll:
-        raise SystemExit(f"{slide['id']}: not a hive-matrix slide (no {MATRIX_PAGE}* embed + poll)")
-    assets = doc.setdefault("assets", {})
-    base = base_page or assets.get(em["asset"]) or assets.get(MATRIX_PAGE)
-    if not base:
-        raise SystemExit(f"{slide['id']}: the deck has no {MATRIX_PAGE} page to start from")
-    key = f"{MATRIX_PAGE}-{poll['code']}"
-    assets[key] = matrix_page(base, axes, quads)
-    em["asset"] = key
-    return key
 
 
 def build_hive_matrix(tpl, s, ctx, matrix):
@@ -1799,8 +1757,15 @@ def _carry_over(doc: dict, out_path: Path) -> None:
         return
     if old.get("docId"):
         doc["docId"] = old["docId"]
-    before ={s["id"]: s for s in old.get("slides", [])}
     kept = 0
+    deck_reqs = [c for c in old.get("requests") or [] if isinstance(c, dict)]
+    if deck_reqs:
+        have_deck = {c.get("id") for c in doc.get("requests") or [] if isinstance(c, dict)}
+        added = [c for c in deck_reqs if c.get("id") not in have_deck]
+        if added:
+            doc["requests"] = (doc.get("requests") or []) + added
+            kept += len(added)
+    before = {s["id"]: s for s in old.get("slides", [])}
     for s in doc["slides"]:
         prev = before.get(s["id"])
         if not prev:
@@ -1950,12 +1915,7 @@ def compile_deck(spec_path: Path, tpl_path: Path, out_path: Path,
     from slide import deck_lock
     with deck_lock(out_path):
         _carry_over(doc, carry_from)
-        payload = json.dumps(doc, ensure_ascii=False, separators=(",", ":"))
-        payload = payload.replace("<", "\\u003c")
-        out = DOC_RE.sub(lambda m: m.group(1) + payload + m.group(3), tpl.html, count=1)
-        tmp = out_path.with_suffix(".compile.tmp")
-        tmp.write_text(out, encoding="utf-8")
-        tmp.replace(out_path)
+        deckio.write_deck_atomic(out_path, tpl.html, doc)
     imgs = len(ctx["assets"].cache)
     print(f"wrote {out_path} — {len(doc['slides'])} slides, {imgs} images, "
           f"{out_path.stat().st_size/1e6:.1f} MB")
@@ -2002,12 +1962,21 @@ def check_spec(spec_path: Path) -> int:
     in_sub = False
     prev_was_value = False        # previous line opened or continued a field
     seen_slide = False
+    in_comment = False
     for i, line in enumerate(lines):
         stripped = line.strip()
+        if in_comment:
+            if "-->" in stripped:
+                in_comment = False
+            continue
         if re.match(r"^##\s+[a-z]", stripped):
             in_sub, prev_was_value, seen_slide = False, False, True
             continue
-        if not seen_slide or stripped.startswith("<!--"):
+        if stripped.startswith("<!--"):
+            if "-->" not in stripped:
+                in_comment = True
+            continue
+        if not seen_slide:
             continue
         if stripped.startswith("###"):
             in_sub, prev_was_value = True, False

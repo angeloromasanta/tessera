@@ -43,6 +43,12 @@ const CHANNELS = ['all', 'state']
 /** Broadcasts are coalesced: a burst of answers is one signal per window. */
 const SIGNAL_EVERY_MS = 400
 
+/** Cap live WebSocket connections per Durable Object. */
+const MAX_WS_PER_SPACE = 1000
+
+/** Retention window for idle Durable Objects (30 days); enforced via alarm(). */
+const RETENTION_MS = 30 * 24 * 3600_000
+
 export class Space extends DurableObject {
   constructor(ctx, env) {
     super(ctx, env)
@@ -50,12 +56,13 @@ export class Space extends DurableObject {
     this.key = ''
     this.ans = null            // answers cache: [{id, text, at, name}] oldest first, or null
     this.signals = { all: { last: 0, timer: 0 }, state: { last: 0, timer: 0 } }   // per channel
+    this.lastAlarmAt = 0
     ctx.blockConcurrencyWhile(async () => {
       this.sql.exec(`CREATE TABLE IF NOT EXISTS kv (k TEXT PRIMARY KEY, v TEXT NOT NULL)`)
       this.sql.exec(`CREATE TABLE IF NOT EXISTS answers (id TEXT PRIMARY KEY, seq INTEGER NOT NULL, text TEXT NOT NULL, at TEXT NOT NULL, name TEXT, v TEXT)`)
       this.sql.exec(`CREATE TABLE IF NOT EXISTS blobs (id TEXT PRIMARY KEY, bytes BLOB NOT NULL, mime TEXT NOT NULL, size INTEGER NOT NULL, at TEXT NOT NULL)`)
       this.sql.exec(`CREATE TABLE IF NOT EXISTS meta (k TEXT PRIMARY KEY, v TEXT NOT NULL)`)
-      // The game layer. `owner` is the slot when the move named one, else the pid.
+      // The game layer. `owner` is namespaced (`slot:<slot>` or `pid:<pid>`).
       this.sql.exec(`CREATE TABLE IF NOT EXISTS players (pid TEXT PRIMARY KEY, name TEXT NOT NULL, at INTEGER NOT NULL, kicked INTEGER NOT NULL DEFAULT 0)`)
       this.sql.exec(`CREATE TABLE IF NOT EXISTS moves (seq INTEGER PRIMARY KEY, owner TEXT NOT NULL, k TEXT NOT NULL, pid TEXT NOT NULL, slot TEXT, data TEXT NOT NULL, at INTEGER NOT NULL, UNIQUE (owner, k))`)
       this.sql.exec(`CREATE INDEX IF NOT EXISTS moves_pid ON moves (pid)`)
@@ -63,6 +70,37 @@ export class Space extends DurableObject {
       this.key = this.sql.exec(`SELECT v FROM meta WHERE k = 'key'`).toArray()[0]?.v ?? ''
     })
     ctx.setWebSocketAutoResponse(new WebSocketRequestResponsePair('ping', 'pong'))
+  }
+
+  // --- retention alarm --------------------------------------------------------
+
+  /** Record last write time and schedule a retention alarm 30 days out. */
+  touch() {
+    const now = Date.now()
+    this.sql.exec(`INSERT OR REPLACE INTO meta (k, v) VALUES ('lastWrite', ?)`, String(now))
+    if (!this.lastAlarmAt || now - this.lastAlarmAt > 3600_000) {
+      this.lastAlarmAt = now
+      this.ctx.waitUntil(this.ctx.storage.setAlarm(now + RETENTION_MS).catch(() => {}))
+    }
+  }
+
+  /** Prune stale blobs and poll/game data once idle past RETENTION_MS. */
+  async alarm() {
+    const last = Number(this.sql.exec(`SELECT v FROM meta WHERE k = 'lastWrite'`).toArray()[0]?.v || 0)
+    const now = Date.now()
+    if (last && now - last < RETENTION_MS) {
+      await this.ctx.storage.setAlarm(last + RETENTION_MS)
+      return
+    }
+    this.sql.exec(`DELETE FROM blobs`)
+    this.sql.exec(`DELETE FROM answers`)
+    this.sql.exec(`DELETE FROM players`)
+    this.sql.exec(`DELETE FROM moves`)
+    this.sql.exec(`DELETE FROM privates`)
+    this.sql.exec(`DELETE FROM kv`)
+    this.sql.exec(`DELETE FROM meta WHERE k = 'lastWrite'`)
+    this.ans = []
+    this.lastAlarmAt = 0
   }
 
   // --- HTTP -----------------------------------------------------------------
@@ -76,7 +114,7 @@ export class Space extends DurableObject {
     }
     const route = url.pathname.replace(/^\/api\//, '')
     if (route === 'live') return this.live(request)
-    const handler = ROUTES[route]
+    const handler = Object.hasOwn(ROUTES, route) ? ROUTES[route] : null
     if (!handler) return new Response('{"error":"not found"}', { status: 404, headers: { 'content-type': 'application/json' } })
     const bodyText = request.headers.get('x-body-read') === '1' ? await request.text() : undefined
     return current.run({ self: this }, () => runHandler(handler, request, { url, bodyText }))
@@ -86,6 +124,9 @@ export class Space extends DurableObject {
     if (request.headers.get('upgrade')?.toLowerCase() !== 'websocket') {
       return new Response('{"error":"expected a WebSocket"}', { status: 426, headers: { 'content-type': 'application/json' } })
     }
+    if (this.ctx.getWebSockets().length >= MAX_WS_PER_SPACE) {
+      return new Response('{"error":"too many live connections"}', { status: 429, headers: { 'content-type': 'application/json' } })
+    }
     const [client, server] = Object.values(new WebSocketPair())
     const ch = new URL(request.url).searchParams.get('ch') === 'state' ? 'state' : 'all'
     this.ctx.acceptWebSocket(server, [ch])
@@ -93,8 +134,14 @@ export class Space extends DurableObject {
     return new Response(null, { status: 101, webSocket: client })
   }
 
-  webSocketMessage() {}   // pages send only "ping", which the auto-response answers
-  webSocketClose(ws, code) { try { ws.close(code === 1005 ? 1000 : code) } catch {} }
+  webSocketMessage(ws) {
+    // Pages send only "ping", which the hibernation auto-response answers.
+    try { ws.close(1008, 'unexpected message') } catch {}
+  }
+  webSocketClose(ws, code) {
+    const safe = code === 1000 || (code >= 3000 && code <= 4999) ? code : 1000
+    try { ws.close(safe) } catch {}
+  }
   webSocketError(ws) { try { ws.close(1011) } catch {} }
 
   /** Tell the open pages that something here changed. Every write wakes the
@@ -116,8 +163,16 @@ export class Space extends DurableObject {
       for (const ws of this.ctx.getWebSockets(tag)) { try { ws.send(msg) } catch {} }
     }
     const now = Date.now()
-    if (now - s.last >= SIGNAL_EVERY_MS) send()
-    else if (!s.timer) s.timer = setTimeout(send, SIGNAL_EVERY_MS - (now - s.last))
+    if (now - s.last >= SIGNAL_EVERY_MS) {
+      send()
+    } else if (!s.timer) {
+      const wait = SIGNAL_EVERY_MS - (now - s.last)
+      this.ctx.waitUntil(new Promise((resolve) => {
+        s.timer = setTimeout(() => {
+          try { send() } finally { resolve() }
+        }, wait)
+      }))
+    }
   }
 
   // --- the poll document (Firestore polls/{code}) ------------------------------
@@ -141,7 +196,40 @@ export class Space extends DurableObject {
       this.sql.exec(`INSERT OR REPLACE INTO kv (k, v) VALUES (?, ?)`, k, JSON.stringify(val))
       n++
     }
-    if (n) this.changed()
+    if (n) { this.touch(); this.changed() }
+  }
+
+  /** Optimistic CAS on a single kv string field: applies `patch` only when `kv[key] ?? ''` equals `expected`. */
+  pollSetIf(key, expected, patch) {
+    const cur = this.kvGet(key) ?? ''
+    if (cur !== expected) return false
+    this.pollSet(patch)
+    return true
+  }
+
+  /** Atomically consume `amount` from a per-day quota counter stored in `kv`. */
+  quotaConsume(dayKey, countKey, day, limit, amount = 1) {
+    const curDay = this.kvGet(dayKey)
+    const used = curDay === day ? Number(this.kvGet(countKey)) || 0 : 0
+    if (used + amount > limit) return { ok: false, used }
+    const next = used + amount
+    this.sql.exec(`INSERT OR REPLACE INTO kv (k, v) VALUES (?, ?)`, dayKey, JSON.stringify(String(day)))
+    this.sql.exec(`INSERT OR REPLACE INTO kv (k, v) VALUES (?, ?)`, countKey, JSON.stringify(Math.trunc(next)))
+    this.touch()
+    return { ok: true, used: next }
+  }
+
+  /** Atomically claim a cooldown timestamp if at least `ms` has elapsed since the previous one. */
+  cooldownClaim(key, ms) {
+    const now = Date.now()
+    const prev = this.kvGet(key)
+    const last = prev ? Date.parse(prev) : 0
+    const wait = last + ms - now
+    if (wait > 0) return { ok: false, wait }
+    const at = new Date(now).toISOString()
+    this.sql.exec(`INSERT OR REPLACE INTO kv (k, v) VALUES (?, ?)`, key, JSON.stringify(at))
+    this.touch()
+    return { ok: true, at }
   }
 
   // --- answers (polls/{code}/answers) ------------------------------------------
@@ -151,8 +239,7 @@ export class Space extends DurableObject {
       this.ans = this.sql.exec(`SELECT id, text, at, name FROM answers ORDER BY at, seq`).toArray()
         .map((r) => ({ id: r.id, text: r.text, at: r.at, name: r.name ?? '' }))
     }
-    // A copy: a handler that lists, then adds, must not see its list grow
-    // (answer.js counts `existing.length + 1`, as it did on Firestore).
+    // A copy so callers never mutate the in-memory cache.
     return this.ans.slice()
   }
 
@@ -164,8 +251,36 @@ export class Space extends DurableObject {
     const seq = (this.sql.exec(`SELECT COALESCE(MAX(seq), 0) + 1 AS n FROM answers`).one()).n
     this.sql.exec(`INSERT INTO answers (id, seq, text, at, name) VALUES (?, ?, ?, ?, ?)`, id, seq, text, at, name || null)
     if (this.ans) this.ans.push({ id, text, at, name: name || '' })
+    this.touch()
     this.changed()
     return this.answersCount()
+  }
+
+  /** Atomic check-and-insert for POST /api/answer: checks closed & cap, inserts, seeds question/createdAt, returns true count. */
+  answerAddChecked({ text, name, maxAnswers, question, lecturer = false }) {
+    const poll = this.pollGet()
+    if (poll?.closed) return { status: 403, body: { error: 'This question is closed.', closed: true } }
+    if (this.answersCount() >= maxAnswers) return { status: 429, body: { error: 'this poll is full' } }
+    const id = autoId()
+    const at = new Date().toISOString()
+    const seq = (this.sql.exec(`SELECT COALESCE(MAX(seq), 0) + 1 AS n FROM answers`).one()).n
+    this.sql.exec(`INSERT INTO answers (id, seq, text, at, name) VALUES (?, ?, ?, ?, ?)`, id, seq, text, at, name || null)
+    if (this.ans) this.ans.push({ id, text, at, name: name || '' })
+    if (!poll?.question && question) {
+      const cap = lecturer ? 2000 : 300
+      const cleanQ = String(question).replace(/[\x00-\x1f\x7f]+/g, ' ').trim().slice(0, cap)
+      if (cleanQ) {
+        this.sql.exec(`INSERT OR REPLACE INTO kv (k, v) VALUES ('question', ?)`, JSON.stringify(cleanQ))
+        this.sql.exec(`INSERT OR REPLACE INTO kv (k, v) VALUES ('createdAt', ?)`, JSON.stringify(at))
+      } else if (!poll) {
+        this.sql.exec(`INSERT OR REPLACE INTO kv (k, v) VALUES ('createdAt', ?)`, JSON.stringify(at))
+      }
+    } else if (!poll) {
+      this.sql.exec(`INSERT OR REPLACE INTO kv (k, v) VALUES ('createdAt', ?)`, JSON.stringify(at))
+    }
+    this.touch()
+    this.changed()
+    return { status: 200, body: { ok: true, count: this.answersCount() } }
   }
 
   answersDelete() {
@@ -190,8 +305,27 @@ export class Space extends DurableObject {
 
   blobPut(id, bytes, mime) {
     this.sql.exec(`INSERT INTO blobs (id, bytes, mime, size, at) VALUES (?, ?, ?, ?, ?)`, id, bytes, mime, bytes.byteLength, new Date().toISOString())
+    this.touch()
     this.changed()
     return id
+  }
+
+  /** Atomic check-and-insert for POST /api/upload: requires existing poll (unless lecturer), enforces count and total byte cap. */
+  blobPutChecked(id, bytes, mime, { maxCount, maxBytes, requirePoll = true, lecturer = false }) {
+    const poll = this.pollGet()
+    if (poll?.closed) return { status: 403, body: { error: 'This question is closed.', closed: true } }
+    if (requirePoll && !lecturer && !poll) {
+      return { status: 403, body: { error: 'This poll is not open for uploads.' } }
+    }
+    const stats = this.sql.exec(`SELECT COUNT(*) AS n, COALESCE(SUM(size), 0) AS total FROM blobs`).one()
+    if (stats.n >= maxCount) return { status: 429, body: { error: 'this poll is full' } }
+    if (stats.total + bytes.byteLength > maxBytes) {
+      return { status: 429, body: { error: 'storage limit reached for this poll' } }
+    }
+    this.sql.exec(`INSERT INTO blobs (id, bytes, mime, size, at) VALUES (?, ?, ?, ?, ?)`, id, bytes, mime, bytes.byteLength, new Date().toISOString())
+    this.touch()
+    this.changed()
+    return { status: 200, id }
   }
 
   blobGet(id) {
@@ -222,6 +356,7 @@ export class Space extends DurableObject {
     const at = new Date().toISOString()
     this.sql.exec(`INSERT OR REPLACE INTO kv (k, v) VALUES ('activeJson', ?)`, JSON.stringify(active ? JSON.stringify(active) : ''))
     this.sql.exec(`INSERT OR REPLACE INTO kv (k, v) VALUES ('at', ?)`, JSON.stringify(at))
+    this.touch()
     this.changed()
     return { active: active ?? null, at }
   }
@@ -251,9 +386,21 @@ export class Space extends DurableObject {
   gameMe(pid) {
     const p = this.gamePlayer(pid)
     const priv = this.sql.exec(`SELECT v FROM privates WHERE pid = ?`, pid).toArray()[0]
+    const rows = this.sql.exec(`SELECT seq, k, slot, data, at FROM moves WHERE pid = ? ORDER BY seq`, pid).toArray()
+    const counts = new Map()
+    for (const r of rows) counts.set(r.k, (counts.get(r.k) || 0) + 1)
     const moves = {}
-    for (const r of this.sql.exec(`SELECT seq, k, slot, data, at FROM moves WHERE pid = ? ORDER BY seq`, pid)) {
-      moves[r.k] = { data: JSON.parse(r.data), at: r.at, seq: r.seq, ...(r.slot ? { slot: r.slot } : {}) }
+    for (const r of rows) {
+      const entry = { data: JSON.parse(r.data), at: r.at, seq: r.seq, ...(r.slot ? { slot: r.slot } : {}) }
+      if (!r.slot) {
+        moves[r.k] = entry
+      } else {
+        // When a player holds multiple moves sharing key `k` (multi-slot or unslotted+slotted),
+        // expose each slotted move under `slot/k` too so none are silently clobbered, while
+        // keeping `moves[k]` backwards-compatible (and never overwriting an unslotted move).
+        if (counts.get(r.k) > 1) moves[`${r.slot}/${r.k}`] = entry
+        if (!Object.hasOwn(moves, r.k) || moves[r.k].slot) moves[r.k] = entry
+      }
     }
     return { pid, name: p?.name ?? '', joined: !!p, kicked: !!p?.kicked, private: priv ? JSON.parse(priv.v) : null, moves }
   }
@@ -284,8 +431,10 @@ export class Space extends DurableObject {
   gameJoin(pid, name) {
     const m = this.gameMeta()
     const p = this.gamePlayer(pid)
+    if ((!p || p.kicked) && m.accept && m.accept.join === false) {
+      return { status: 403, body: { error: 'Joining is closed.', closed: true } }
+    }
     if (!p) {
-      if (m.accept && m.accept.join === false) return { status: 403, body: { error: 'Joining is closed.', closed: true } }
       if (this.sql.exec(`SELECT COUNT(*) AS n FROM players`).one().n >= MAX_GAME_PLAYERS) {
         return { status: 429, body: { error: 'This game is full.' } }
       }
@@ -293,6 +442,7 @@ export class Space extends DurableObject {
     } else {
       this.sql.exec(`UPDATE players SET kicked = 0, name = ? WHERE pid = ?`, name ?? p.name, pid)
     }
+    this.touch()
     this.changed()
     return { status: 200, body: { pid, epoch: m.epoch, name: name ?? p?.name ?? '' } }
   }
@@ -305,7 +455,7 @@ export class Space extends DurableObject {
     if (p.kicked) return { status: 403, body: { error: 'You were removed from this game.', kicked: true } }
     const m = this.gameMeta()
     if (!accepts(m.accept, k, at)) return { status: 403, body: { error: 'This round is closed.', closed: true } }
-    const owner = slot || pid
+    const owner = slot ? 'slot:' + slot : 'pid:' + pid
     const prev = this.sql.exec(`SELECT seq, pid, at FROM moves WHERE owner = ? AND k = ?`, owner, k).toArray()[0]
     if (prev && mode === 'first') return { status: 409, body: { error: 'taken', by: prev.pid, at: prev.at } }
     if (!prev && this.sql.exec(`SELECT COUNT(*) AS n FROM moves`).one().n >= MAX_GAME_MOVES) {
@@ -315,6 +465,7 @@ export class Space extends DurableObject {
     this.kvPutJson('gameSeq', String(seq))
     if (prev) this.sql.exec(`DELETE FROM moves WHERE seq = ?`, prev.seq)
     this.sql.exec(`INSERT INTO moves (seq, owner, k, pid, slot, data, at) VALUES (?, ?, ?, ?, ?, ?, ?)`, seq, owner, k, pid, slot || null, data, at)
+    this.touch()
     this.changed()
     return { status: 200, body: { ok: true, seq, at } }
   }
@@ -326,10 +477,14 @@ export class Space extends DurableObject {
       return { status: 409, body: { error: 'stale', v: m.v, state: this.kvGet('gameState') ?? {} } }
     }
     if (privates) {
-      const adding = Object.entries(privates).filter(([pid, t]) => t !== null
-        && !this.sql.exec(`SELECT 1 FROM privates WHERE pid = ?`, pid).toArray().length).length
+      let delta = 0
+      for (const [pid, t] of Object.entries(privates)) {
+        const exists = this.sql.exec(`SELECT 1 FROM privates WHERE pid = ?`, pid).toArray().length > 0
+        if (t === null) { if (exists) delta-- }
+        else if (!exists) delta++
+      }
       const have = this.sql.exec(`SELECT COUNT(*) AS n FROM privates`).one().n
-      if (have + adding > MAX_GAME_PLAYERS) return { status: 429, body: { error: `at most ${MAX_GAME_PLAYERS} private values per game` } }
+      if (have + delta > MAX_GAME_PLAYERS) return { status: 429, body: { error: `at most ${MAX_GAME_PLAYERS} private values per game` } }
     }
     if (state !== undefined) this.kvPutJson('gameState', state)
     if (accept !== undefined) this.kvPutJson('gameAccept', JSON.stringify(accept))
@@ -339,6 +494,7 @@ export class Space extends DurableObject {
     }
     const v = m.v + 1
     this.kvPutJson('gameV', String(v))
+    this.touch()
     this.changed('state')
     return { status: 200, body: { v } }
   }
@@ -346,6 +502,7 @@ export class Space extends DurableObject {
   gameKick(pid) {
     if (!this.gamePlayer(pid)) return { status: 404, body: { error: 'no such player' } }
     this.sql.exec(`UPDATE players SET kicked = 1 WHERE pid = ?`, pid)
+    this.touch()
     this.changed('state')
     return { status: 200, body: { ok: true } }
   }
@@ -363,6 +520,7 @@ export class Space extends DurableObject {
     this.kvPutJson('gameAccept', 'null')
     this.kvPutJson('gameEpoch', JSON.stringify(epoch))
     this.kvPutJson('gameV', String(v))
+    this.touch()
     this.changed('state')
     return { status: 200, body: { v, epoch } }
   }

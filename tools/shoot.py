@@ -12,6 +12,7 @@ from __future__ import annotations
 
 import argparse
 import base64
+import contextlib
 import json
 import os
 import shutil
@@ -23,6 +24,7 @@ import threading
 import time
 from http.server import SimpleHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
+from urllib.parse import quote
 from urllib.request import urlopen
 
 import websocket  # websocket-client
@@ -258,68 +260,92 @@ def parse_only(spec: str) -> list[int]:
     return sorted(want)
 
 
+def _shutdown_chrome(cdp, proc, srv, profile: str) -> None:
+    if cdp is not None:
+        with contextlib.suppress(Exception):
+            cdp.call("Browser.close")
+        with contextlib.suppress(Exception):
+            cdp.ws.close()
+    if proc is not None:
+        with contextlib.suppress(Exception):
+            proc.wait(timeout=3)
+        if proc.poll() is None:
+            with contextlib.suppress(Exception):
+                proc.terminate()
+                proc.wait(timeout=5)
+        if proc.poll() is None:
+            with contextlib.suppress(Exception):
+                proc.kill()
+                proc.wait(timeout=5)
+    if srv is not None:
+        with contextlib.suppress(Exception):
+            srv.shutdown()
+            srv.server_close()
+    shutil.rmtree(profile, ignore_errors=True)
+
+
 def run(deck: Path, out_dir: Path, count: int | None, settle: float,
         only: list[int] | None = None, per_sheet: int = 12) -> None:
     out_dir.mkdir(parents=True, exist_ok=True)
     srv, port = serve(deck.parent.resolve())
-    url = f"http://127.0.0.1:{port}/{deck.name}"
+    url = f"http://127.0.0.1:{port}/{quote(deck.name)}"
     profile = tempfile.mkdtemp(prefix="tessera-shoot-")
-    proc, ws_url = launch_chrome(
-        ["--disable-gpu", "--hide-scrollbars", "--force-device-scale-factor=1",
-         "--window-size=1280,720"], url, profile,
-        lambda t: t["type"] == "page" and t["url"].startswith("http"))
+    proc = cdp = None
+    try:
+        proc, ws_url = launch_chrome(
+            ["--disable-gpu", "--hide-scrollbars", "--force-device-scale-factor=1",
+             "--window-size=1280,720"], url, profile,
+            lambda t: t["type"] == "page" and t["url"].startswith("http"))
 
-    cdp = CDP(ws_url)
-    cdp.call("Page.enable")
-    cdp.call("Runtime.enable")
+        cdp = CDP(ws_url)
+        cdp.call("Page.enable")
+        cdp.call("Runtime.enable")
 
-    for _ in range(60):
-        if cdp.eval(f"!!{APP} && !!{APP}.doc"):
-            break
-        time.sleep(0.25)
-    total = cdp.eval(f"{APP}.doc.slides.filter(s => !s.stateOf "
-                     "&& !s.hidden).length") or 0
-    n = count or total
-    wanted = [i for i in (only or range(1, n + 1)) if 1 <= i <= (total or n)]
-    if only:
-        n = max(wanted) if wanted else 0    # walk far enough to reach the last
-        print(f"deck has {total} slides; capturing "
-              + ", ".join(str(i) for i in wanted))
-    else:
-        print(f"deck has {total} slides; capturing {n}")
-
-    val = cdp.eval(f"{APP}.validate ? "
-                   f"JSON.stringify({APP}.validate()).slice(0,4000) : ''")
-    if val:
-        (out_dir / "validate.json").write_text(val)
-        print("validate() ->", val[:600])
-
-    # Entering the show on a deck with polls asks for the lecturer key via a
-    # native prompt(); stub the three dialogs so it never blocks the renderer.
-    cdp.eval("window.prompt = () => null; window.alert = () => {}; "
-             "window.confirm = () => false;")
-    print(cdp.eval(ENTER_SHOW))
-    time.sleep(settle + 0.8)
-
-    want = set(wanted)
-    shots = []
-    for i in range(1, n + 1):
-        if i in want:
-            time.sleep(settle)
-            p = out_dir / f"slide-{i:02d}.png"
-            cdp.shot(p)
-            shots.append(p)
+        for _ in range(60):
+            if cdp.eval(f"!!{APP} && !!{APP}.doc"):
+                break
+            time.sleep(0.25)
+        total = cdp.eval(f"{APP}.doc.slides.filter(s => !s.stateOf "
+                         "&& !s.hidden).length") or 0
+        n = count or total
+        wanted = [i for i in (only or range(1, n + 1)) if 1 <= i <= (total or n)]
+        if only:
+            n = max(wanted) if wanted else 0    # walk far enough to reach the last
+            print(f"deck has {total} slides; capturing "
+                  + ", ".join(str(i) for i in wanted))
         else:
-            time.sleep(0.12)        # stepping past, nothing to capture
-        cdp.key("ArrowRight", "ArrowRight", 39)
+            print(f"deck has {total} slides; capturing {n}")
 
-    sheets = contact_sheets(shots, out_dir, per_sheet)
-    print(f"wrote {len(shots)} shots to {out_dir} (+ "
-          + ", ".join(p.name for p in sheets) + ")")
+        val = cdp.eval(f"{APP}.validate ? "
+                       f"JSON.stringify({APP}.validate()).slice(0,4000) : ''")
+        if val:
+            (out_dir / "validate.json").write_text(val, encoding="utf-8")
+            print("validate() ->", val[:600])
 
-    proc.kill()
-    srv.shutdown()
-    shutil.rmtree(profile, ignore_errors=True)
+        # Entering the show on a deck with polls asks for the lecturer key via a
+        # native prompt(); stub the three dialogs so it never blocks the renderer.
+        cdp.eval("window.prompt = () => null; window.alert = () => {}; "
+                 "window.confirm = () => false;")
+        print(cdp.eval(ENTER_SHOW))
+        time.sleep(settle + 0.8)
+
+        want = set(wanted)
+        shots = []
+        for i in range(1, n + 1):
+            if i in want:
+                time.sleep(settle)
+                p = out_dir / f"slide-{i:02d}.png"
+                cdp.shot(p)
+                shots.append(p)
+            else:
+                time.sleep(0.12)        # stepping past, nothing to capture
+            cdp.key("ArrowRight", "ArrowRight", 39)
+
+        sheets = contact_sheets(shots, out_dir, per_sheet)
+        print(f"wrote {len(shots)} shots to {out_dir} (+ "
+              + ", ".join(p.name for p in sheets) + ")")
+    finally:
+        _shutdown_chrome(cdp, proc, srv, profile)
 
 
 IMAGE_SUFFIXES = {".png", ".jpg", ".jpeg", ".webp"}
@@ -344,28 +370,26 @@ def open_page(page: Path, w: int, h: int, scale: float = 2,
     """
     srv, port = serve(page.parent.resolve())
     profile = tempfile.mkdtemp(prefix="tessera-page-")
+    proc = cdp = None
     try:
         proc, ws_url = launch_chrome(
             ["--disable-gpu", "--hide-scrollbars", "--no-first-run"],
             "about:blank", profile, lambda t: t["type"] == "page")
-    except SystemExit:
-        srv.shutdown()
-        shutil.rmtree(profile, ignore_errors=True)
+        cdp = CDP(ws_url)
+        cdp.call("Page.enable")
+        cdp.call("Runtime.enable")  # before navigating, so load-time errors are caught
+        # exact metrics beat --window-size, which loses pixels to browser chrome
+        cdp.call("Emulation.setDeviceMetricsOverride", width=w, height=h,
+                 deviceScaleFactor=scale, mobile=False)
+        cdp.call("Page.navigate", url=f"http://127.0.0.1:{port}/{quote(page.name)}")
+        time.sleep(settle + 1.5)
+    except BaseException:
+        _shutdown_chrome(cdp, proc, srv, profile)
         raise
 
     def close() -> None:
-        proc.kill()
-        srv.shutdown()
-        shutil.rmtree(profile, ignore_errors=True)
+        _shutdown_chrome(cdp, proc, srv, profile)
 
-    cdp = CDP(ws_url)
-    cdp.call("Page.enable")
-    cdp.call("Runtime.enable")  # before navigating, so load-time errors are caught
-    # exact metrics beat --window-size, which loses pixels to browser chrome
-    cdp.call("Emulation.setDeviceMetricsOverride", width=w, height=h,
-             deviceScaleFactor=scale, mobile=False)
-    cdp.call("Page.navigate", url=f"http://127.0.0.1:{port}/{page.name}")
-    time.sleep(settle + 1.5)
     return cdp, close
 
 
@@ -573,7 +597,7 @@ def main() -> None:
                          args.out, args.settle)
     if args.out is None:
         key = (args.clicks or "0").strip().lower()
-        marks = (2 if key in ("last", "all") else
+        marks = (1 if key == "last" else 2 if key == "all" else
                  len(set(parse_only(key) or [0]))) if args.page else 1
         args.out = str(default_out(Path(args.deck), args.page, marks))
     if args.page:

@@ -43,7 +43,7 @@
 // The route keeps no memory. What it needs between turns travels in `state`,
 // an opaque string the phone hands back unchanged.
 
-import { preflight, json, body, badCode, getPoll, setPoll } from './_lib.js'
+import { preflight, json, body, badCode, codeFrom, getPoll, consumeQuota } from './_lib.js'
 import { chatText } from './_model.js'
 
 const DEFAULT_MODEL = 'anthropic/claude-haiku-5.5'
@@ -87,13 +87,19 @@ export function parse(text) {
   return { problem, js: at < 0 ? '' : s.slice(at).trim() }
 }
 
+/** Whether a published activity page explicitly opts into /api/draw. */
+export function allowsDraw(html) {
+  const s = String(html ?? '')
+  return /\/api\/draw\b/i.test(s) || /<meta\b[^>]*\bname\s*=\s*["']?tessera-draw["']?/i.test(s)
+}
+
 /** The planted slips: each is one line that is wrong as CODE, not as a drawing.
  *  The first two fail when the function runs ("... is not a function"), the
  *  last two stop it from being read at all (a SyntaxError). */
 export const SLIPS = [
   'ctx.drawCircle(160, 90, 40);',
   'ctx.setColor("navy");',
-  'ctx.fillStyle = "#214A9F;',
+  'ctx.fillStyle = "#0F6B73;',
   "ctx.strokeStyle = 'it's blue';",
 ]
 
@@ -175,11 +181,95 @@ export async function step({ prompt, prev, state, repair }, model, rnd = Math.ra
   return { js, state: writeState(st), broken, fixed, turn }
 }
 
+/** Structural JS check that works in Cloudflare Workers (where `new Function`
+ *  throws EvalError): catches unclosed strings/comments and mismatched delimiters. */
+export function basicSyntaxError(js) {
+  const s = String(js ?? '')
+  const stack = []
+  const match = { ')': '(', ']': '[', '}': '{' }
+  let sawBrace = false
+  let i = 0
+  const n = s.length
+  while (i < n) {
+    const ch = s[i]
+    if (ch === "'" || ch === '"') {
+      const q = ch
+      i++
+      let closed = false
+      while (i < n) {
+        if (s[i] === '\\') { i += 2; continue }
+        if (s[i] === '\n' || s[i] === '\r') return 'unterminated string literal'
+        if (s[i] === q) { closed = true; i++; break }
+        i++
+      }
+      if (!closed) return 'unterminated string literal'
+      continue
+    }
+    if (ch === '`') {
+      i++
+      let closed = false
+      while (i < n) {
+        if (s[i] === '\\') { i += 2; continue }
+        if (s[i] === '$' && s[i + 1] === '{') { stack.push('`${'); i += 2; closed = true; break }
+        if (s[i] === '`') { closed = true; i++; break }
+        i++
+      }
+      if (!closed) return 'unterminated template literal'
+      continue
+    }
+    if (ch === '/' && s[i + 1] === '/') {
+      const nl = s.indexOf('\n', i + 2)
+      i = nl < 0 ? n : nl + 1
+      continue
+    }
+    if (ch === '/' && s[i + 1] === '*') {
+      const end = s.indexOf('*/', i + 2)
+      if (end < 0) return 'unterminated block comment'
+      i = end + 2
+      continue
+    }
+    if (ch === '(' || ch === '[' || ch === '{') {
+      if (ch === '{') sawBrace = true
+      stack.push(ch)
+      i++
+      continue
+    }
+    if (ch === ')' || ch === ']' || ch === '}') {
+      if (ch === '}' && stack.at(-1) === '`${') {
+        stack.pop()
+        i++
+        let closed = false
+        while (i < n) {
+          if (s[i] === '\\') { i += 2; continue }
+          if (s[i] === '$' && s[i + 1] === '{') { stack.push('`${'); i += 2; closed = true; break }
+          if (s[i] === '`') { closed = true; i++; break }
+          i++
+        }
+        if (!closed) return 'unterminated template literal'
+        continue
+      }
+      if (!stack.length || stack.at(-1) !== match[ch]) return `unexpected token ${ch}`
+      stack.pop()
+      i++
+      continue
+    }
+    i++
+  }
+  if (stack.length) return `unclosed ${stack.at(-1)}`
+  if (!sawBrace) return 'missing function body'
+  return ''
+}
+
 /** The parser's complaint about a piece of code, or '' when it compiles.
- *  Where the runtime forbids compiling strings (Workers), nothing is said. */
+ *  Runs a portable structural check first (works in Cloudflare Workers where
+ *  `new Function` throws EvalError), then delegates to `new Function` when allowed. */
 export function syntaxError(js) {
+  const basic = basicSyntaxError(js)
+  if (basic) return basic
   try { new Function(js + '\n;return typeof draw') } catch (e) {
-    return e instanceof SyntaxError ? String(e.message || e) : ''
+    if (e instanceof SyntaxError) return String(e.message || e)
+    // Cloudflare Workers raises EvalError for dynamic codegen; basicSyntaxError already ran.
+    return ''
   }
   return ''
 }
@@ -197,12 +287,13 @@ function userMessage({ prompt, prev, shown, repair }, retry) {
   return retry ? `${user}\n\n${retry}` : user
 }
 
-async function callOnce(input, retry) {
+async function callOnce(input, retry, timeoutMs = 30_000) {
   // A room is waiting on a phone: short thinking (it gets its own headroom, _model.js).
   let text
   try {
     text = await chatText({
       model: process.env.DRAW_MODEL || DEFAULT_MODEL, max: 2400, feature: 'prompt game',
+      timeoutMs,
       messages: [
         { role: 'system', content: SYSTEM },
         { role: 'user', content: userMessage(input, retry) },
@@ -215,14 +306,18 @@ async function callOnce(input, retry) {
   return parse(text)
 }
 
-/** One drawing from the model, asked again until it is a function that compiles. */
-export async function askModel(input, call = callOnce, now = Date.now) {
+/** One drawing from the model, asked again until it is a function that compiles.
+ *  When `onAttempt` is provided, it runs before every upstream attempt (quota gate). */
+export async function askModel(input, call = callOnce, now = Date.now, onAttempt = null) {
   const t0 = now()
   let retry = '', last = null, fallback = null
   for (let k = 0; k < MAX_TRIES; k++) {
-    if (k && now() - t0 > DEADLINE_MS) break
+    const elapsed = now() - t0
+    if (k && elapsed > DEADLINE_MS) break
     try {
-      const out = await call(input, retry)
+      if (onAttempt) await onAttempt()
+      const budget = Math.max(1000, Math.min(30_000, DEADLINE_MS - elapsed))
+      const out = await call(input, retry, budget)
       if (!out.js) {
         retry = 'Your last reply had no function. Reply with the PROBLEM line, then the function, starting exactly with: function draw(ctx, t) {'
         last = new Error('the model returned no drawing')
@@ -247,7 +342,8 @@ export default async function handler(req, res) {
   if (req.method !== 'POST') return json(res, 405, { error: 'method not allowed' })
 
   const b = body(req)
-  const code = String(b.code ?? '').trim().toLowerCase()
+  const { mismatch, code } = codeFrom(req, b)
+  if (mismatch) return json(res, 400, { error: 'code mismatch' })
   if (badCode(code)) return json(res, 400, { error: 'bad code' })
   const prompt = String(b.prompt ?? '').trim().slice(0, MAX_PROMPT)
   if (!prompt) return json(res, 400, { error: 'Type what you want to see first.' })
@@ -258,21 +354,23 @@ export default async function handler(req, res) {
   try {
     const poll = await getPoll(code)
     const opened = poll?.htmlAt ? Date.parse(poll.htmlAt) : 0
-    if (!poll?.html || !(Date.now() - opened < OPEN_HOURS() * 3600_000)) {
+    if (!poll?.html || !allowsDraw(poll.html) || !(Date.now() - opened < OPEN_HOURS() * 3600_000)) {
       return json(res, 403, { error: 'This game is not open right now. It opens when the slide is on screen.' })
     }
 
-    // Not a transaction: two phones can read the same count. The ceiling is a
-    // backstop against a drained key, so being a few calls out does not matter.
     const day = new Date().toISOString().slice(0, 10)
-    const used = poll.drawDay === day ? Number(poll.drawCount) || 0 : 0
-    if (used >= MAX_PER_DAY()) {
+    const limit = MAX_PER_DAY()
+    const onAttempt = async () => {
+      const q = await consumeQuota(code, 'drawDay', 'drawCount', day, limit)
+      if (!q?.ok) throw Object.assign(new Error('quota exceeded'), { status: 429, final: true })
+    }
+
+    return json(res, 200, await step({ prompt, prev, state, repair }, (inp) => askModel(inp, callOnce, Date.now, onAttempt)))
+  } catch (e) {
+    if (e?.status === 429) {
       return json(res, 429, { error: 'The game has drawn enough for today. Ask the lecturer.' })
     }
-    await setPoll(code, { drawDay: day, drawCount: used + 1 })
-
-    return json(res, 200, await step({ prompt, prev, state, repair }, askModel))
-  } catch (e) {
-    return json(res, 502, { error: String(e?.message ?? e) })
+    console.error('draw:', e)
+    return json(res, 502, { error: 'The game could not draw this just now. Try again in a moment.' })
   }
 }

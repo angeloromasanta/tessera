@@ -221,7 +221,7 @@ image as a data URI (downscaled to 1600 px and JPEG-ified when opaque — use
 you do not hand-place anything.
 
 Warnings it prints (`! missing image`, `! unknown type`) are real — fix the spec.
-Then `node $TESSERA/scripts/stamp-agent-notes.mjs deck.html`. The compiler
+Then `node $TESSERA/scripts/stamp-agent-notes.mjs deck.html` (pass `--notes <module>`, or set `TESSERA_AGENT_NOTES`, when stamping a branded deck). The compiler
 refuses while a live-source guard exists ([editing.md](editing.md), "Which
 edit path").
 

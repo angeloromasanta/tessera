@@ -4,16 +4,30 @@
 // the service is told first, because a name is a session only once it knows it.
 
 import type { Store } from '../store'
-import { isJoinCode, pollHost, pollSessionCode, remintPollCodes, toJoinCode, type PollElement } from '../model'
+import { isJoinCode, pollHost, pollSessionCode, remintDeckPollCodes, toJoinCode, type PollElement } from '../model'
 import { claimSession } from '../poll'
 import { t } from '../i18n'
 
+let closeJoinPop: (() => void) | null = null
+
 export function openJoinCodePop(store: Store, anchor: HTMLElement, toast: (m: string) => void) {
+  closeJoinPop?.()
   document.querySelector('.ed-join-pop')?.remove()
   const doc = store.doc
   const firstPoll = doc.slides.flatMap((s) => s.elements).find((e) => e.type === 'poll') as PollElement | undefined
   const pop = document.createElement('div')
   pop.className = 'ed-menu ed-join-pop'
+  let closeTimer = 0
+  const close = (ev: PointerEvent) => {
+    if (!pop.contains(ev.target as Node) && ev.target !== anchor) dismiss()
+  }
+  const dismiss = () => {
+    clearTimeout(closeTimer)
+    pop.remove()
+    document.removeEventListener('pointerdown', close, true)
+    if (closeJoinPop === dismiss) closeJoinPop = null
+  }
+  closeJoinPop = dismiss
   const host = pollHost(firstPoll).replace(/^https?:\/\//, '')
   const hint = document.createElement('p')
   hint.className = 'ed-hint'
@@ -48,18 +62,18 @@ export function openJoinCodePop(store: Store, anchor: HTMLElement, toast: (m: st
     input.value = next
     if (!isJoinCode(next)) { toast(t('A join code is 3 to 24 letters, digits or hyphens.')); return }
     const same = next === store.doc.poll?.session
-    if (same && !fresh.checked) { pop.remove(); return }
+    if (same && !fresh.checked) { dismiss(); return }
     set.disabled = true
     try {
       const claimed = same ? { existed: false } : await claimSession(next, { force: true, el: firstPoll })
       store.commit(() => {
         ;(store.doc.poll ??= {}).session = next
-        if (fresh.checked) for (const s of store.doc.slides) remintPollCodes(s.elements)
+        if (fresh.checked) remintDeckPollCodes(store.doc)
       })
       toast(claimed.existed
         ? t('Join code set. That name was already in use — a room still on it will follow this deck.')
         : fresh.checked ? t('Join code set, and every question starts empty.') : t('Join code set — the room joins with it from now on.'))
-      pop.remove()
+      dismiss()
     } catch (err) {
       toast(String((err as Error)?.message ?? err))
     } finally {
@@ -70,7 +84,7 @@ export function openJoinCodePop(store: Store, anchor: HTMLElement, toast: (m: st
   input.addEventListener('keydown', (ev) => {
     ev.stopPropagation()
     if (ev.key === 'Enter') void apply()
-    if (ev.key === 'Escape') pop.remove()
+    if (ev.key === 'Escape') dismiss()
   })
 
   const r = anchor.getBoundingClientRect()
@@ -80,11 +94,5 @@ export function openJoinCodePop(store: Store, anchor: HTMLElement, toast: (m: st
   document.body.appendChild(pop)
   input.focus()
   input.select()
-  const close = (ev: PointerEvent) => {
-    if (!pop.contains(ev.target as Node) && ev.target !== anchor) {
-      pop.remove()
-      document.removeEventListener('pointerdown', close, true)
-    }
-  }
-  setTimeout(() => document.addEventListener('pointerdown', close, true))
+  closeTimer = window.setTimeout(() => document.addEventListener('pointerdown', close, true))
 }

@@ -971,7 +971,7 @@ body.ed-col-resizing, body.ed-thumbcol-resizing { cursor: col-resize; user-selec
   padding: 8px 16px; border-radius: 8px; border: 1px solid #9aa4b2; background: #fff; color: #16202e;
   font: 500 14px system-ui, sans-serif; cursor: pointer;
 }
-.tessera-keybox button[type=submit] { background: #214a9f; border-color: #214a9f; color: #fff; }
+.tessera-keybox button[type=submit] { background: var(--accent, #0f6b73); border-color: var(--accent, #0f6b73); color: #fff; }
 .tessera-keybox button:disabled { opacity: 0.5; }
 
 /* the "+N" overflow pill — widens to fit the count, opens the Live panel */

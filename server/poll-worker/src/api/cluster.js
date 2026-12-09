@@ -26,7 +26,7 @@
 //
 // Presenter-only: it spends money at the provider on every call.
 
-import { preflight, json, body, badCode, denyLecturer, getPoll, setPoll, listAnswers, listVectors, putVectors } from './_lib.js'
+import { preflight, json, body, badCode, codeFrom, denyLecturer, getPoll, setPoll, listAnswers, listVectors, putVectors } from './_lib.js'
 import {
   embed, encodeVec, decodeVec, clusterVectors, tsne, alignTo, snap, cellXY, nearestFree,
   matchIds, centroid, cosine, llmLabels, keywordLabels, EMBED_MODEL, LABEL_MODEL, llmScores, poleText,
@@ -103,24 +103,32 @@ async function doAssign(code, poll, answers) {
   })
   if (fresh.length) {
     const V = await vectorsFor(code, fresh)
-    const centres = centresOf(state, V)
-    const taken = new Set(Object.values(state.cells).map(([q, r]) => `${q},${r}`))
-    const placed = Object.keys(state.cells).filter((id) => V[id])
+    // Re-read latest clustering state after the async embeddings call so concurrent assigns merge cleanly.
+    const latest = loadState(await getPoll(code))
+    if (!latest?.cells || latest.at !== state.at) return { answers: out }
+    const centres = centresOf(latest, V)
+    const taken = new Set(Object.values(latest.cells).map(([q, r]) => `${q},${r}`))
+    const placed = Object.keys(latest.cells).filter((id) => V[id])
     for (const a of fresh) {
+      if (latest.cells[a.id]) {
+        const [q, r, c, s] = latest.cells[a.id]
+        out.push({ id: a.id, q, r, c, s })
+        continue
+      }
       const v = V[a.id]
       let c = -1, s = -1
       for (const [id, ctr] of Object.entries(centres)) { const x = cosine(v, ctr); if (x > s) { s = x; c = Number(id) } }
-      if (s < state.threshold) c = -1
+      if (s < latest.threshold) c = -1
       // where it belongs: the mean cell of its 5 most similar placed answers
       const near = placed.map((id) => [id, cosine(v, V[id])]).sort((p, q) => q[1] - p[1]).slice(0, 5)
       let x = 0, y = 0
-      for (const [id] of near) { const [cx, cy] = cellXY(state.cells[id][0], state.cells[id][1]); x += cx; y += cy }
-      const [q, r] = nearestFree(x / (near.length || 1), y / (near.length || 1), taken)
+      for (const [id] of near) { const [cx, cy] = cellXY(latest.cells[id][0], latest.cells[id][1]); x += cx; y += cy }
+      const [q, r] = nearestFree(x / (near.length || 1), y / (near.length || 1), taken) ?? [0, 0]
       taken.add(`${q},${r}`); placed.push(a.id)
-      state.cells[a.id] = [q, r, c, +s.toFixed(3)]
+      latest.cells[a.id] = [q, r, c, +s.toFixed(3)]
       out.push({ id: a.id, q, r, c, s: +s.toFixed(3) })
     }
-    await setPoll(code, { clusterJson: JSON.stringify(state) })
+    await setPoll(code, { clusterJson: JSON.stringify(latest) })
   }
   return { answers: out }
 }
@@ -139,6 +147,8 @@ async function doScore(code, poll, answers, axes) {
   try { state = JSON.parse(poll?.scoreJson || 'null') } catch {}
   if (state?.sig !== sig) state = { sig, by: 'llm', scores: {} }
   const fresh = answers.filter((a) => !state.scores[a.id])
+  const replyScores = { ...state.scores }
+  let replyBy = state.by
   if (fresh.length) {
     // The room is waiting on this, so nothing queues behind anything else: the
     // two embedding calls and every rating call leave together, and the wait is
@@ -170,15 +180,31 @@ async function doScore(code, poll, answers, axes) {
       const xs = all.map((e) => e[k]), m = xs.reduce((s, x) => s + x, 0) / xs.length
       return [m, Math.sqrt(xs.reduce((s, x) => s + (x - m) ** 2, 0) / xs.length) || 1]
     })
+    // Persist ONLY LLM-rated scores (transient batch failures are returned with
+    // embedding fallbacks for now, without poisoning the cache permanently).
+    const rated = {}
     for (const a of fresh) {
       const e = proj[a.id]
-      const s = S[a.id] ?? e.map((x, k) => Math.max(-3, Math.min(3, Math.round((x - stat[k][0]) / stat[k][1] * 1.3))))
-      state.scores[a.id] = { s, e }
+      if (Object.hasOwn(S, a.id)) {
+        rated[a.id] = { s: S[a.id], e }
+        replyScores[a.id] = rated[a.id]
+      } else {
+        const s = e.map((x, k) => Math.max(-3, Math.min(3, Math.round((x - stat[k][0]) / stat[k][1] * 1.3))))
+        replyScores[a.id] = { s, e }
+      }
     }
-    if (failed) state.by = 'embeddings'
-    await setPoll(code, { scoreJson: JSON.stringify(state) })
+    if (failed) replyBy = 'embeddings'
+    if (Object.keys(rated).length) {
+      // Re-read and merge so concurrent score calls on the same axes don't clobber each other.
+      let latest = null
+      try { latest = JSON.parse((await getPoll(code))?.scoreJson || 'null') } catch {}
+      const merged = latest?.sig === sig
+        ? { sig, by: 'llm', scores: { ...latest.scores, ...rated } }
+        : { sig, by: 'llm', scores: { ...state.scores, ...rated } }
+      await setPoll(code, { scoreJson: JSON.stringify(merged) })
+    }
   }
-  return { axes, by: state.by, answers: answers.map((a) => ({ id: a.id, ...state.scores[a.id] })) }
+  return { axes, by: replyBy, answers: answers.map((a) => ({ id: a.id, ...replyScores[a.id] })) }
 }
 
 export default async function handler(req, res) {
@@ -186,7 +212,8 @@ export default async function handler(req, res) {
   if (req.method !== 'POST') return json(res, 405, { error: 'method not allowed' })
   if (denyLecturer(req, res)) return
   const b = body(req)
-  const code = String(b.code ?? '').trim().toLowerCase()
+  const { mismatch, code } = codeFrom(req, b)
+  if (mismatch) return json(res, 400, { error: 'code mismatch' })
   if (badCode(code)) return json(res, 400, { error: 'bad code' })
   const op = ['assign', 'score'].includes(b.op) ? b.op : 'cluster'
   const axes = op === 'score' ? cleanAxes(b.axes) : null
@@ -202,6 +229,7 @@ export default async function handler(req, res) {
     if (out.error) return json(res, 409, out)
     return json(res, 200, out)
   } catch (e) {
-    return json(res, 502, { error: String(e?.message ?? e) })
+    console.error('cluster:', e)
+    return json(res, 502, { error: 'could not cluster responses right now' })
   }
 }

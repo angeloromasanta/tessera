@@ -31,6 +31,7 @@ import datetime
 import json
 import os
 import re
+import secrets
 import shutil
 import subprocess
 import sys
@@ -39,6 +40,7 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import config  # noqa: E402
+import deckio  # noqa: E402
 import legacy  # noqa: E402
 
 WRANGLER = "wrangler@4"
@@ -66,7 +68,13 @@ def load_registry() -> dict:
 def save_registry(reg: dict) -> None:
     f = registry_path()
     f.parent.mkdir(parents=True, exist_ok=True)
-    f.write_text(json.dumps(reg, indent=2) + "\n", encoding="utf-8")
+    tmp = f.parent / f".{f.name}.{os.getpid()}.{secrets.token_hex(4)}.tmp"
+    try:
+        tmp.write_text(json.dumps(reg, indent=2) + "\n", encoding="utf-8")
+        deckio.atomic_replace(tmp, f)
+    except BaseException:
+        tmp.unlink(missing_ok=True)
+        raise
 
 
 def slugify(s: str) -> str:
@@ -106,36 +114,39 @@ def stage(src: Path) -> Path:
     """Copy what is uploaded into <tmp>/public. Returns <tmp>."""
     root = Path(tempfile.mkdtemp(prefix="cfup-"))
     pub = root / "public"
-    if src.is_dir():
-        skip = re.compile(r"^(\.git|node_modules|\.env.*)$")
-        shutil.copytree(src, pub, ignore=lambda d, names: [n for n in names if skip.match(n)])
-        if not (pub / "index.html").exists():
-            htmls = [f for f in os.listdir(pub) if re.search(r"\.html?$", f, re.I)]
-            if len(htmls) == 1:
-                shutil.copyfile(pub / htmls[0], pub / "index.html")
-            else:
-                print(f"cf_upload: folder has no index.html ({len(htmls)} html files): link to them by name.",
-                      file=sys.stderr)
-    else:
-        pub.mkdir()
-        is_html = re.search(r"\.html?$", src.name, re.I) is not None
-        shutil.copyfile(src, pub / ("index.html" if is_html else src.name))
-        if is_html:
-            refs = relative_refs(src.read_text(encoding="utf-8", errors="replace"))
-            if refs:
-                print(f"cf_upload: WARNING: {len(refs)} relative reference(s) will 404 when uploaded alone:",
-                      file=sys.stderr)
-                for r in refs[:10]:
-                    print(f"   {r}", file=sys.stderr)
-                print("       Upload the containing folder instead if they matter.", file=sys.stderr)
-    headers = pub / "_headers"
-    if not headers.exists():
-        headers.write_text("/*\n  X-Robots-Tag: noindex, nofollow\n", encoding="utf-8")
-    for f in pub.rglob("*"):
-        if f.is_file() and f.stat().st_size > MAX_ASSET:
-            shutil.rmtree(root, ignore_errors=True)
-            raise UploadError(f"{f.relative_to(pub)} is {f.stat().st_size / 2**20:.1f} MiB: "
-                              "Workers assets allow 25 MiB per file")
+    try:
+        if src.is_dir():
+            skip = re.compile(r"^(\.git|node_modules|\.env.*|\.dev\.vars.*|\.wrangler|__pycache__)$")
+            shutil.copytree(src, pub, ignore=lambda d, names: [n for n in names if skip.match(n)])
+            if not (pub / "index.html").exists():
+                htmls = [f for f in os.listdir(pub) if re.search(r"\.html?$", f, re.I)]
+                if len(htmls) == 1:
+                    shutil.copyfile(pub / htmls[0], pub / "index.html")
+                else:
+                    print(f"cf_upload: folder has no index.html ({len(htmls)} html files): link to them by name.",
+                          file=sys.stderr)
+        else:
+            pub.mkdir()
+            is_html = re.search(r"\.html?$", src.name, re.I) is not None
+            shutil.copyfile(src, pub / ("index.html" if is_html else src.name))
+            if is_html:
+                refs = relative_refs(src.read_text(encoding="utf-8", errors="replace"))
+                if refs:
+                    print(f"cf_upload: WARNING: {len(refs)} relative reference(s) will 404 when uploaded alone:",
+                          file=sys.stderr)
+                    for r in refs[:10]:
+                        print(f"   {r}", file=sys.stderr)
+                    print("       Upload the containing folder instead if they matter.", file=sys.stderr)
+        headers = pub / "_headers"
+        if not headers.exists():
+            headers.write_text("/*\n  X-Robots-Tag: noindex, nofollow\n", encoding="utf-8")
+        for f in pub.rglob("*"):
+            if f.is_file() and f.stat().st_size > MAX_ASSET:
+                raise UploadError(f"{f.relative_to(pub)} is {f.stat().st_size / 2**20:.1f} MiB: "
+                                  "Workers assets allow 25 MiB per file")
+    except BaseException:
+        shutil.rmtree(root, ignore_errors=True)
+        raise
     return root
 
 

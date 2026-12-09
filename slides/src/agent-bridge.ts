@@ -1,7 +1,7 @@
 import { AgentEditor } from './agent-editor'
 import type { Store } from './store'
 import { pendingRequests, signalIds } from './requests'
-import { hasFileHandle, currentFileName } from './save'
+import { hasFileHandle, currentFileName, isEncryptionActive } from './save'
 import { foldDiskChanges, OtherDeckError } from './save-merge'
 
 const BRIDGE = 'http://127.0.0.1:18765'
@@ -37,9 +37,10 @@ export function connectAgentBridge(store: Store, flush: () => void, presenting: 
   let saveVersion = 0
   // The file version this editor's document is built on: the block it loaded,
   // then whatever it last saved or folded in. `json` is that version's
-  // document, the base a fold diffs against.
+  // document, the base a fold diffs against. Never seed with ciphertext when
+  // the deck is password-encrypted.
   let base: { token: Promise<string | null> | string | null; json: string | null } =
-    { token: loaded ? versionToken(loaded) : null, json: loaded }
+    !isEncryptionActive() && loaded ? { token: versionToken(loaded), json: loaded } : { token: null, json: null }
   // The "Ask the agent" field is not an edit of the document: typing the next
   // request must never hold up the agent working on the last one.
   // A show running in this tab does not hold edits back: it repaints the
@@ -105,7 +106,7 @@ export function connectAgentBridge(store: Store, flush: () => void, presenting: 
     status(false)
   }
   saveToFile = async (parts: string[], json: string): Promise<BridgeSave> => {
-    if (!token || off) return { status: 'failed' }
+    if (!token || off || isEncryptionActive()) return { status: 'failed' }
     const auth = { Authorization: `Bearer ${token}` }
     try {
       let r: Response
@@ -159,7 +160,7 @@ export function connectAgentBridge(store: Store, flush: () => void, presenting: 
   async function claim() {
     const response = await fetch(`${BRIDGE}/claim`, {
       method: 'POST', headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ file }), signal: AbortSignal.timeout(4000),
+      body: JSON.stringify({ file, docId: store.doc.docId }), signal: AbortSignal.timeout(4000),
     })
     if (!response.ok) throw Error('claim refused')
     const body = await response.json()

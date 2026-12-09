@@ -38,12 +38,13 @@ Steps run from the folder of the `.env` (else the current directory).
 Run it after EACH finished slide: the presenter watches the editor or the live
 link; a slide waiting in build/ is not done.
 """
-import argparse, copy, json, os, re, shutil, subprocess, sys, time, urllib.request
+import argparse, copy, json, os, re, secrets, shlex, shutil, subprocess, sys, time, urllib.request
 from pathlib import Path
 
 T = Path(__file__).resolve().parent
 sys.path.insert(0, str(T))
 import config  # noqa: E402
+import deckio  # noqa: E402
 import slide as S  # noqa: E402
 import md_to_deck as M  # noqa: E402
 
@@ -76,9 +77,14 @@ def blocks_of(text):
     return head, out
 
 
-def apply_ops(spec: Path, ops):
-    """Edit the spec. Returns [(old block text | None, new block text | None)]."""
-    head, blocks = blocks_of(spec.read_text(encoding="utf-8"))
+def _block_id(txt: str):
+    m = re.search(r"^id:\s*(\S+)", txt, re.M)
+    return m.group(1) if m else None
+
+
+def apply_ops(spec_text: str, ops):
+    """Apply ops to spec text in memory. Returns (new_spec_text, [(old | None, new | None)])."""
+    head, blocks = blocks_of(spec_text)
     changes = []
 
     def find(i):
@@ -88,24 +94,24 @@ def apply_ops(spec: Path, ops):
         sys.exit(f"land: no block with id {i}")
     for o in ops:
         op, blk = o["op"], o.get("block", "").strip("\n")
+        new_id = _block_id(blk) if blk else None
         if op == "replace":
             n = find(o["id"])
             changes.append((blocks[n][1], blk))
-            blocks[n][1] = blk
+            blocks[n] = [new_id or blocks[n][0], blk]
         elif op == "delete":
             n = find(o["id"])
             changes.append((blocks[n][1], None))
             del blocks[n]
         elif op == "after":
-            blocks.insert(find(o["id"]) + 1, [None, blk])
+            blocks.insert(find(o["id"]) + 1, [new_id, blk])
             changes.append((None, blk))
         elif op == "append":
-            blocks.append([None, blk])
+            blocks.append([new_id, blk])
             changes.append((None, blk))
         else:
             sys.exit(f"land: unknown op {op}")
-    spec.write_text(head + "\n\n" + "\n\n".join(t for _, t in blocks) + "\n", encoding="utf-8", newline="\n")
-    return changes
+    return head + "\n\n" + "\n\n".join(t for _, t in blocks) + "\n", changes
 
 
 def ids_of(block):
@@ -113,9 +119,24 @@ def ids_of(block):
     return [f.get("id") or None for s in M.parse_spec(block)[1] for f in M.expand_steps(s)]
 
 
-def run(cmd, show=1, fatal=True):
+def _parse_step(step, deck_path: Path) -> list[str]:
+    if isinstance(step, list):
+        argv = [str(a).replace("{deck}", str(deck_path)) for a in step]
+    else:
+        # Parse template first so Windows backslashes in deck_path are never mangled by shlex.
+        sentinel = "__TESSERA_DECK_PATH__"
+        parts = shlex.split(str(step).replace("{deck}", sentinel), posix=(os.name != "nt"))
+        argv = [p.strip('"').replace(sentinel, str(deck_path)) for p in parts]
+    if argv and argv[0] in ("python", "python3"):
+        argv[0] = sys.executable
+    return argv
+
+
+def run(cmd: list[str], show=1, fatal=True, extra_env: dict | None = None):
+    env = {**os.environ, **(extra_env or {})}
     for attempt in range(3):
-        r = subprocess.run(cmd, shell=True, cwd=ROOT, capture_output=True, text=True, encoding="utf-8", errors="replace")
+        r = subprocess.run(cmd, shell=False, cwd=ROOT, env=env, capture_output=True, text=True,
+                           encoding="utf-8", errors="replace")
         # Windows: the live-link server or a screenshot can hold the deck for a moment
         if not (r.returncode and "PermissionError" in r.stdout + r.stderr):
             break
@@ -124,7 +145,7 @@ def run(cmd, show=1, fatal=True):
     for l in (out[-show:] if show else []):
         print("  " + l)
     if r.returncode and fatal:
-        sys.exit(f"land: failed: {cmd}")
+        sys.exit(f"land: failed: {' '.join(cmd)}")
     return "\n".join(out)
 
 
@@ -145,8 +166,9 @@ def mirror_slug(deck: Path):
         decks = json.loads(PREVIEW.read_text(encoding="utf-8")).get("decks", {})
     except (OSError, ValueError):
         return None
+    target = deck.resolve()
     for slug, p in decks.items():
-        if Path(p).resolve() == deck.resolve():
+        if config.resolve_deck_entry(p) == target:
             return slug
 
 
@@ -207,6 +229,7 @@ def land_open(ed, tmp, land, gone, agent):
         if not patches:
             print("editor: already up to date")
             return
+        S._check_claims(ed, patches, agent)
         try:
             ed.apply(patches, agent, structure=True)
             break
@@ -229,15 +252,9 @@ def install(tmp: Path, deck: Path):
         doc = read_doc(tmp)
         M._carry_over(doc, deck)
         text = tmp.read_text(encoding="utf-8")
-        m = M.DOC_RE.search(text)
-        payload = json.dumps(doc, ensure_ascii=False, separators=(",", ":")).replace("<", chr(92) + "u003c")
-        out = text[:m.start(2)] + payload + text[m.end(2):]
         if deck.exists():
             S._rotate_bak(deck)
-        part = deck.with_suffix(".land.tmp")
-        part.write_text(out, encoding="utf-8")
-        read_doc(part)
-        os.replace(part, deck)
+        deckio.write_deck_atomic(deck, text, doc)
     return doc
 
 
@@ -283,43 +300,66 @@ def main():
 
     with S.deck_lock(spec, wait=900, stale=900):  # one land at a time per spec
         land, gone = list(a.slides), set()
-        if ops:
-            for old, new in apply_ops(spec, ops):
-                new_ids = ids_of(new) if new else []
-                land += new_ids
-                gone |= set(ids_of(old) if old else []) - set(new_ids)
-            print(f"spec: {len(ops)} change(s)")
-        if ed and not land and not gone:
-            sys.exit("land: the deck is open and nothing names a slide: pass --slides ID … "
-                     "(a whole recompile would overwrite the live deck)")
-        shutil.rmtree(work, ignore_errors=True)
-        work.mkdir(parents=True)
-        run(f'python "{T/"md_to_deck.py"}" --check "{spec}"', 3, fatal=False)  # warnings only
-        carry = "" if ed else f' --carry-from "{deck}"'
-        run(f'python "{T/"md_to_deck.py"}" "{spec}" -o "{tmp}"{carry}')
-        # A folder holding several decks gives each its own <spec stem>.postcompile.json.
-        cfg_path = spec.with_suffix(".postcompile.json")
-        if not cfg_path.exists():
-            cfg_path = spec.parent / "postcompile.json"
-        cfg = json.loads(cfg_path.read_text(encoding="utf-8")) if cfg_path.exists() else {}
-        if ed:
-            land_open(ed, tmp, set(land), gone, a.agent)
-            doc = ed.doc
-        else:
-            run(f'node "{config.REPO / "scripts" / "stamp-agent-notes.mjs"}" "{tmp}"')
-            for step in cfg.get("steps", []):
-                run(step.replace("{deck}", str(tmp)))
-            missing = [i for i in cfg.get("require", []) if i not in {s["id"] for s in read_doc(tmp)["slides"]}]
-            if missing:
-                sys.exit(f"land: slides missing after post-compile: {missing} (the deck is unchanged)")
-            doc = install(tmp, deck)
-        shutil.rmtree(work, ignore_errors=True)
+        stage_spec: Path | None = None
+        compile_spec = spec
+        try:
+            if ops:
+                new_spec_text, changes = apply_ops(spec.read_text(encoding="utf-8"), ops)
+                for old, new in changes:
+                    new_ids = ids_of(new) if new else []
+                    land += new_ids
+                    gone |= set(ids_of(old) if old else []) - set(new_ids)
+                # Compile from a temporary modified copy beside spec so relative
+                # media/page paths resolve identically, and only commit spec once
+                # compile + checks succeed.
+                stage_spec = spec.parent / f".{spec.name}.{os.getpid()}.{secrets.token_hex(4)}.land.tmp"
+                stage_spec.write_text(new_spec_text, encoding="utf-8", newline="\n")
+                compile_spec = stage_spec
+                print(f"spec: {len(ops)} change(s)")
+            if ed and not land and not gone:
+                sys.exit("land: the deck is open and nothing names a slide: pass --slides ID … "
+                         "(a whole recompile would overwrite the live deck)")
+            shutil.rmtree(work, ignore_errors=True)
+            work.mkdir(parents=True, exist_ok=True)
+            run([sys.executable, str(T / "md_to_deck.py"), "--check", str(compile_spec)], 3, fatal=False)
+            compile_cmd = [sys.executable, str(T / "md_to_deck.py"), str(compile_spec), "-o", str(tmp)]
+            if not ed:
+                compile_cmd += ["--carry-from", str(deck)]
+            run(compile_cmd)
+            # A folder holding several decks gives each its own <spec stem>.postcompile.json.
+            cfg_path = spec.with_suffix(".postcompile.json")
+            if not cfg_path.exists():
+                cfg_path = spec.parent / "postcompile.json"
+            cfg = json.loads(cfg_path.read_text(encoding="utf-8")) if cfg_path.exists() else {}
+            if ed:
+                land_open(ed, tmp, set(land), gone, a.agent)
+                doc = ed.doc
+            else:
+                stamp_cmd = ["node", str(config.REPO / "scripts" / "stamp-agent-notes.mjs")]
+                notes_mod = config.agent_notes()
+                if notes_mod:
+                    stamp_cmd += ["--notes", str(notes_mod)]
+                stamp_cmd.append(str(tmp))
+                run(stamp_cmd)
+                for step in cfg.get("steps", []):
+                    run(_parse_step(step, tmp), extra_env={"TESSERA_DECK": str(tmp)})
+                missing = [i for i in cfg.get("require", []) if i not in {s["id"] for s in read_doc(tmp)["slides"]}]
+                if missing:
+                    sys.exit(f"land: slides missing after post-compile: {missing} (the deck is unchanged)")
+                doc = install(tmp, deck)
+            if stage_spec is not None:
+                deckio.atomic_replace(stage_spec, spec)
+                stage_spec = None
+        finally:
+            if stage_spec is not None:
+                stage_spec.unlink(missing_ok=True)
+            shutil.rmtree(work, ignore_errors=True)
 
     ids = [s["id"] for s in doc["slides"]]
     missing = [i for i in cfg.get("require", []) if i not in ids]
     if missing:
         print(f"  ! slides missing: {missing}")
-    run(f'python "{T/"slide.py"}" doctor "{deck}"', 2, fatal=False)  # prints its findings
+    run([sys.executable, str(T / "slide.py"), "doctor", str(deck)], 2, fatal=False)  # prints its findings
     still = [s["id"] for s in doc["slides"] for e in s.get("elements", [])
              if e.get("type") == "embed" and e.get("asset") and not e.get("liveInEditor")]
     if still:

@@ -91,7 +91,9 @@ window.__figcheck = async function (stateNo, isFinal) {
   // state half the marks sit outside the viewBox on purpose. Measure in that
   // group's own space instead, which is the layout the author actually wrote.
   const cam = svg.querySelector('[data-figcheck="camera"]');
-  const rootInv = (cam || svg).getScreenCTM().inverse();
+  const baseCtm = (cam || svg).getScreenCTM();
+  if (!baseCtm) return JSON.stringify({ fatal: 'SVG is not laid out (getScreenCTM() is null)' });
+  const rootInv = baseCtm.inverse();
   const SKIP = 'defs,marker,pattern,clipPath,mask,symbol,linearGradient,radialGradient,'
              + 'filter,title,desc,style,script,foreignObject';
   const all = [...svg.querySelectorAll('*')];
@@ -116,7 +118,7 @@ window.__figcheck = async function (stateNo, isFinal) {
     }
     return getComputedStyle(el).visibility === 'hidden' ? 0 : o;
   };
-  const matOf = el => rootInv.multiply(el.getScreenCTM());
+  const matOf = el => { const c = el.getScreenCTM(); return c ? rootInv.multiply(c) : rootInv; };
   const ap = (M, x, y) => [M.a * x + M.c * y + M.e, M.b * x + M.d * y + M.f];
   const scaleOf = M => Math.sqrt(Math.abs(M.a * M.d - M.b * M.c));
   const aabb = (M, x0, y0, x1, y1) => {
@@ -363,7 +365,9 @@ window.__figcheck = async function (stateNo, isFinal) {
         || Math.abs(parseFloat(cs.strokeDashoffset) || 0) > 0.5;
     }
   }
-  const FR = aabb(rootInv.multiply(svg.getScreenCTM()), VB.x, VB.y, VB.x + VB.w, VB.y + VB.h);
+  const svgCtm = svg.getScreenCTM();
+  const FR = svgCtm ? aabb(rootInv.multiply(svgCtm), VB.x, VB.y, VB.x + VB.w, VB.y + VB.h)
+                    : { x0: VB.x, y0: VB.y, x1: VB.x + VB.w, y1: VB.y + VB.h };
 
   let cover = null;
   if (isFinal) {
@@ -487,15 +491,20 @@ window.__figstyle = function (extra) {
       + lost.slice(0, 4).join(', ') + ' -- use style="fill:..." or drop the class fill');
 
   // ---- a slide title drawn inside the figure
-  const vb = svg.viewBox.baseVal, inv = svg.getScreenCTM().inverse();
-  for (const t of svg.querySelectorAll('text')) {
-    const txt = t.textContent.trim();
-    if (!/[A-Za-z]{3}.*\s/.test(txt) || !visible(t)) continue;
-    const cs = getComputedStyle(t), M = inv.multiply(t.getScreenCTM());
-    const size = parseFloat(cs.fontSize) * Math.sqrt(Math.abs(M.a * M.d - M.b * M.c));
-    const b = t.getBBox(), top = M.b * b.x + M.d * b.y + M.f;
-    if (size >= 28 && +cs.fontWeight >= 700 && top < vb.y + vb.height * 0.1)
-      add('W', 'title', 'title', `"${txt.slice(0, 40)}" looks like a slide title -- leave titles to the deck's title element`);
+  const vb = svg.viewBox.baseVal, svgCtm = svg.getScreenCTM();
+  if (svgCtm) {
+    const inv = svgCtm.inverse();
+    for (const t of svg.querySelectorAll('text')) {
+      const txt = t.textContent.trim();
+      if (!/[A-Za-z]{3}.*\s/.test(txt) || !visible(t)) continue;
+      const tctm = t.getScreenCTM();
+      if (!tctm) continue;
+      const cs = getComputedStyle(t), M = inv.multiply(tctm);
+      const size = parseFloat(cs.fontSize) * Math.sqrt(Math.abs(M.a * M.d - M.b * M.c));
+      const b = t.getBBox(), top = M.b * b.x + M.d * b.y + M.f;
+      if (size >= 28 && +cs.fontWeight >= 700 && top < vb.y + vb.height * 0.1)
+        add('W', 'title', 'title', `"${txt.slice(0, 40)}" looks like a slide title -- leave titles to the deck's title element`);
+    }
   }
   return JSON.stringify(issues);
 };
@@ -696,16 +705,20 @@ def main() -> int:
             if k:
                 done = goto(cdp, k, done, w, h)
             raw = cdp.eval(f"window.__figcheck({k}, {str(k == states - 1).lower()})")
-            res = json.loads(raw or "{}")
+            if not isinstance(raw, str) or not raw:
+                print(f"{page.name}: __figcheck returned no data on state {k}")
+                return 1
+            res = json.loads(raw)
             if res.get("fatal"):
                 print(f"{page.name}: {res['fatal']}")
                 return 1
             info = info or res
             per_state.append(res)
-            for it in res["issues"]:
+            for it in res.get("issues", []):
                 f = found.setdefault(it["key"], {**it, "states": []})
                 f["states"].append(k)
-            ed = json.loads(cdp.eval(f"window.__figedit({json.dumps(EDIT_BOX)})") or "{}")
+            ed_raw = cdp.eval(f"window.__figedit({json.dumps(EDIT_BOX)})")
+            ed = json.loads(ed_raw) if isinstance(ed_raw, str) and ed_raw else {}
             for part in unedit:
                 for key, name in ed.get(part, []):
                     unedit[part].setdefault(key, (name, k))
@@ -726,7 +739,8 @@ def main() -> int:
                           "||{}).content||''") or "").split()
         cdp.eval(STYLE_JS)
         extra = {"deck": deck_colours(Path(args.deck)) if args.deck else []}
-        for it in json.loads(cdp.eval(f"window.__figstyle({json.dumps(extra)})") or "[]"):
+        style_raw = cdp.eval(f"window.__figstyle({json.dumps(extra)})")
+        for it in (json.loads(style_raw) if isinstance(style_raw, str) and style_raw else []):
             found.setdefault(it["key"], {**it, "states": [states - 1]})
     finally:
         close()

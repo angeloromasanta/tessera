@@ -71,7 +71,7 @@ for (const file of decks) {
     const m = BLOCK_RE.exec(src)
     if (!m) throw new Error('no document block — is this a tessera deck?')
     const [, mime, id] = m
-    const doc = JSON.parse(m[3].trim().replace(/\\u003c/g, '<'))
+    const doc = JSON.parse(m[3].trim())
     if (!FORMATS.has(doc.format)) throw new Error(`unexpected format "${doc.format}"`)
 
     // The briefing is derived from THIS document (its layouts and slides), so
@@ -95,7 +95,7 @@ for (const file of decks) {
       `<script type="${mime}" id="${id}">\n${json}\n</scr` + 'ipt>')
     if (!out.includes(json)) throw new Error('splice failed')
     // Prove the write is readable before it lands.
-    const back = JSON.parse(BLOCK_RE.exec(out)[3].trim().replace(/\\u003c/g, '<'))
+    const back = JSON.parse(BLOCK_RE.exec(out)[3].trim())
     if (back.slides?.length !== doc.slides?.length) throw new Error('round-trip lost slides')
 
     const bak = backup(file)

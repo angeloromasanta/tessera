@@ -121,6 +121,9 @@ export function watchDevFigures(store: Store, flush: () => void): void {
         if (page === null && poster === null) continue
         const doc = store.doc
         if (page !== null) page = inlineFont(page, doc)
+        // Seal any open user undo gesture BEFORE mutating store.doc so
+        // dev-figure updates are never folded into the user's undo step.
+        store.sealHistory()
         let changed = false
         for (const el of devEmbeds(doc)) {
           if ((el.devSrc || el.src) !== href) continue
@@ -153,8 +156,6 @@ export function watchDevFigures(store: Store, flush: () => void): void {
         }
         if (page !== null) seen.set(href, sig)
         if (changed) {
-          // not a gesture of the author's: keep it out of undo
-          store.sealHistory()
           store.touch()
           flush()
         }

@@ -339,19 +339,24 @@ async function decode(file) {
 // the helper's photo by default; a shared screenshot passes its own sizes and ceiling
 async function shrink(file, tries = [[1280, .75], [1024, .68], [800, .6]], fits = out => out.length <= 1500000) {
   const im = await decode(file);
-  if (!im.w || !im.h) throw new Error('empty');
-  let out = '';
-  for (const [max, q] of tries) {
-    const k = Math.min(1, max / Math.max(im.w, im.h));
-    const c = document.createElement('canvas');
-    c.width = Math.max(1, Math.round(im.w * k)); c.height = Math.max(1, Math.round(im.h * k));
-    const g = c.getContext('2d'); g.fillStyle = '#fff'; g.fillRect(0, 0, c.width, c.height);
-    g.drawImage(im.src, 0, 0, c.width, c.height);
-    out = c.toDataURL('image/jpeg', q);
-    if (fits(out)) break;
+  try {
+    if (!im.w || !im.h) throw new Error('empty');
+    let out = '';
+    for (const [max, q] of tries) {
+      const k = Math.min(1, max / Math.max(im.w, im.h));
+      const c = document.createElement('canvas');
+      c.width = Math.max(1, Math.round(im.w * k)); c.height = Math.max(1, Math.round(im.h * k));
+      const g = c.getContext('2d'); g.fillStyle = '#fff'; g.fillRect(0, 0, c.width, c.height);
+      g.drawImage(im.src, 0, 0, c.width, c.height);
+      out = c.toDataURL('image/jpeg', q);
+      if (fits(out)) return out;
+    }
+    const err = new Error('This picture is still too large to upload. Try cropping it or taking another screenshot.');
+    err.tooLarge = true;
+    throw err;
+  } finally {
+    if (im && im.src && im.src.close) im.src.close();
   }
-  if (im.src.close) im.src.close();
-  return out;
 }
 function setPhoto(url) {
   photo = url || '';
@@ -365,7 +370,7 @@ for (const id of ['cam', 'file']) $(id).addEventListener('change', async e => {
   if (!f) return;
   const m = $('imgmsg'); m.className = ''; m.textContent = 'Preparing the photo…';
   try { setPhoto(await shrink(f)); m.textContent = ''; }
-  catch (err) { m.className = 'err'; m.textContent = 'This picture could not be read. Try a screenshot or another photo.'; }
+  catch (err) { m.className = 'err'; m.textContent = (err && err.tooLarge) ? err.message : 'This picture could not be read. Try a screenshot or another photo.'; }
 });
 $('rm').onclick = () => setPhoto('');
 
@@ -441,7 +446,7 @@ for (const id of ['scam', 'sfile']) $(id).addEventListener('change', async e => 
   try {
     setShot(await shrink(f, SHOT_TRIES, out => dataBytes(out) <= UPLOAD_MAX));
     shareSay('');
-  } catch (err) { setShot(''); shareSay('This picture could not be read. Try a screenshot or another photo.', 'err'); }
+  } catch (err) { setShot(''); shareSay((err && err.tooLarge) ? err.message : 'This picture could not be read. Try a screenshot or another photo.', 'err'); }
 });
 $('srm').onclick = () => { setShot(''); shareSay(''); };
 $('ssend').onclick = async () => {

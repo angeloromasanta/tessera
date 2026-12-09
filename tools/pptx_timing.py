@@ -15,14 +15,31 @@ which is how PowerPoint ends a build that clears its scrims.
 The step class lives on a <p:cTn> as presetClass, abbreviated "entr"/"exit"
 (NOT "entrance" -- that spelling silently matches nothing).
 """
+import posixpath
 import zipfile
 from xml.etree import ElementTree as ET
 
 P = "http://schemas.openxmlformats.org/presentationml/2006/main"
+R = "http://schemas.openxmlformats.org/officeDocument/2006/relationships"
+REL_NS = "http://schemas.openxmlformats.org/package/2006/relationships"
 
 
 def _slide_xml(pptx, index):
     with zipfile.ZipFile(pptx) as z:
+        try:
+            pres = ET.fromstring(z.read("ppt/presentation.xml"))
+            rels = ET.fromstring(z.read("ppt/_rels/presentation.xml.rels"))
+            rmap = {rel.get("Id"): rel.get("Target") for rel in rels.findall(f"{{{REL_NS}}}Relationship")}
+            sld_ids = pres.findall(f".//{{{P}}}sldIdLst/{{{P}}}sldId")
+            if 1 <= index <= len(sld_ids):
+                rid = sld_ids[index - 1].get(f"{{{R}}}id")
+                target = rmap.get(rid or "")
+                if target:
+                    part = target.lstrip("/") if target.startswith("/") else posixpath.normpath(posixpath.join("ppt", target))
+                    if part in z.namelist():
+                        return z.read(part)
+        except (KeyError, ET.ParseError):
+            pass
         return z.read(f"ppt/slides/slide{index}.xml")
 
 

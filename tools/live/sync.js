@@ -113,11 +113,44 @@
     out.push(p);
   }
 
+  function sha1Fallback(bytes) {
+    var len = bytes.length, bitLen = len * 8;
+    var paddedLen = ((len + 9 + 63) & ~63);
+    var buf = new Uint8Array(paddedLen);
+    buf.set(bytes);
+    buf[len] = 0x80;
+    var dv = new DataView(buf.buffer);
+    dv.setUint32(paddedLen - 8, Math.floor(bitLen / 0x100000000), false);
+    dv.setUint32(paddedLen - 4, bitLen >>> 0, false);
+    var h0 = 0x67452301, h1 = 0xEFCDAB89, h2 = 0x98BADCFE, h3 = 0x10325476, h4 = 0xC3D2E1F0;
+    var w = new Int32Array(80);
+    function rotl(x, n) { return (x << n) | (x >>> (32 - n)); }
+    for (var off = 0; off < paddedLen; off += 64) {
+      for (var i = 0; i < 16; i++) w[i] = dv.getInt32(off + i * 4, false);
+      for (var j = 16; j < 80; j++) w[j] = rotl(w[j - 3] ^ w[j - 8] ^ w[j - 14] ^ w[j - 16], 1);
+      var a = h0, b = h1, c = h2, d = h3, e = h4;
+      for (var k = 0; k < 80; k++) {
+        var f, K;
+        if (k < 20) { f = (b & c) | ((~b) & d); K = 0x5A827999; }
+        else if (k < 40) { f = b ^ c ^ d; K = 0x6ED9EBA1; }
+        else if (k < 60) { f = (b & c) | (b & d) | (c & d); K = 0x8F1BBCDC; }
+        else { f = b ^ c ^ d; K = 0xCA62C1D6; }
+        var t = (rotl(a, 5) + f + e + K + w[k]) | 0;
+        e = d; d = c; c = rotl(b, 30); b = a; a = t;
+      }
+      h0 = (h0 + a) | 0; h1 = (h1 + b) | 0; h2 = (h2 + c) | 0; h3 = (h3 + d) | 0; h4 = (h4 + e) | 0;
+    }
+    return [h0, h1, h2, h3, h4].map(function (x) { return (x >>> 0).toString(16).padStart(8, '0'); }).join('');
+  }
   async function sha1(str) {
-    var buf = await crypto.subtle.digest('SHA-1', new TextEncoder().encode(str));
-    return Array.from(new Uint8Array(buf)).map(function (x) {
-      return x.toString(16).padStart(2, '0');
-    }).join('');
+    var bytes = new TextEncoder().encode(str);
+    if (window.crypto && crypto.subtle) {
+      var buf = await crypto.subtle.digest('SHA-1', bytes);
+      return Array.from(new Uint8Array(buf)).map(function (x) {
+        return x.toString(16).padStart(2, '0');
+      }).join('');
+    }
+    return sha1Fallback(bytes);
   }
   async function hashOf(key, str) {
     var c = hashes.get(key);
@@ -279,15 +312,22 @@
       body: JSON.stringify({ patches: patches, assets: assets }),
     });
     if (r.status === 409 || r.status >= 500) throw new Error('edit ' + r.status);   // busy or restarting
-    var refused = true;
+    var refused = true, res = null;
     if (r.ok) {
-      refused = ((await r.json()).refused || []).length > 0;
+      res = await r.json();
+      refused = (res.refused || []).length > 0;
       Object.keys(assets).forEach(function (k) { baseAssets.add(k); });
     } else {
       console.warn('[deck-preview] edit not saved', r.status, await r.text());
     }
     base = now;
-    if (touched === stamp) touched = 0;
+    if (touched === stamp) {
+      touched = 0;
+      if (!refused && res && res.version) {
+        seen = res.version;
+        pending = null;
+      }
+    }
     if (refused) {
       // not taken (someone changed that slide first, or it cannot be saved):
       // show the deck's version again
@@ -345,7 +385,7 @@
       // sync only once the version holds still for one tick.
       if (v !== seen && v !== pending) { pending = v; return; }
       if (v !== seen) {
-        if (!(app() && app().agent && window.crypto && crypto.subtle)) return location.reload();
+        if (!(app() && app().agent)) return location.reload();
         var result = await sync(v);
         if (result === 'reload') return location.reload();
         if (result === 'busy') wait = Date.now() + 3000;

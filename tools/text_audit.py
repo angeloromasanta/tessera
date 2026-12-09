@@ -44,18 +44,33 @@ def norm(text: str) -> str:
     return re.sub(r"\s+", " ", t).strip()
 
 
+def _walk_shapes(shapes, slide_no: int, out: list[tuple[int, str]]) -> None:
+    for shape in shapes:
+        if str(shape.shape_type).startswith("GROUP") or shape.shape_type == 6:
+            _walk_shapes(shape.shapes, slide_no, out)
+            continue
+        if shape.has_table:
+            for row in shape.table.rows:
+                for cell in row.cells:
+                    for para in cell.text_frame.paragraphs:
+                        text = "".join(r.text for r in para.runs).strip()
+                        if text and not NOISE.match(text):
+                            out.append((slide_no, text))
+            continue
+        if not shape.has_text_frame:
+            continue
+        for para in shape.text_frame.paragraphs:
+            text = "".join(r.text for r in para.runs).strip()
+            if text and not NOISE.match(text):
+                out.append((slide_no, text))
+
+
 def runs(pptx: Path, first: int, last: int) -> list[tuple[int, str]]:
     out = []
     for n, slide in enumerate(Presentation(str(pptx)).slides, 1):
         if n < first or n > last:
             continue
-        for shape in slide.shapes:
-            if not shape.has_text_frame:
-                continue
-            for para in shape.text_frame.paragraphs:
-                text = "".join(r.text for r in para.runs).strip()
-                if text and not NOISE.match(text):
-                    out.append((n, text))
+        _walk_shapes(slide.shapes, n, out)
     return out
 
 

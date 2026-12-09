@@ -27,7 +27,7 @@ re-run this script only to re-apply the pieces it owns. A run:
 
 The document block is rewritten in place inside the source file's own app
 shell (the bytes outside the block are kept); re-host on a newer shell with
-`node scripts/upgrade-deck.mjs template.html`. Writes template.html.bak first.
+`node scripts/upgrade-deck.mjs template.html`. Backs up via deckio.backup() first.
 """
 import argparse
 import base64
@@ -235,16 +235,37 @@ def strip_brand(doc: dict) -> list[str]:
 
 
 def remint(doc: dict) -> None:
-    """A fresh code for every poll; a page that pins its poll's code follows it."""
-    for s in doc["slides"]:
-        for e in s["elements"]:
+    """A fresh code for every poll; any asset that pins its poll's code follows it."""
+    used = {doc.get("poll", {}).get("session")}
+    for s in doc.get("slides", []):
+        for e in s.get("elements", []):
+            if e.get("type") == "poll" and e.get("code"):
+                used.add(e["code"])
+    mapping: list[tuple[str, str]] = []
+    for s in doc.get("slides", []):
+        for e in s.get("elements", []):
             if e.get("type") != "poll":
                 continue
-            old, e["code"] = e.get("code"), new_code()
-            for el in s["elements"]:
-                key = el.get("asset")
-                if old and key and old in doc["assets"].get(key, ""):
-                    doc["assets"][key] = doc["assets"][key].replace(f'"code":"{old}"', f'"code":"{e["code"]}"')
+            old = e.get("code")
+            fresh = new_code()
+            while fresh in used:
+                fresh = new_code()
+            used.add(fresh)
+            e["code"] = fresh
+            if old:
+                mapping.append((old, fresh))
+    if not mapping:
+        return
+    assets = doc.get("assets", {})
+    for old, fresh in mapping:
+        pat = re.compile(
+            r"""(["']?(?:code|NAMES_CODE|HISTORY_CODE)["']?\s*[:=]\s*["'])"""
+            + re.escape(old)
+            + r"""(["'])"""
+        )
+        for key, val in list(assets.items()):
+            if isinstance(val, str) and not val.startswith("data:") and old in val:
+                assets[key] = pat.sub(rf"\g<1>{fresh}\g<2>", val)
 
 
 TEXT_FONTS = {"text-font-latin": "Manrope-latin.woff2", "text-font-latin-ext": "Manrope-latin-ext.woff2"}
@@ -278,7 +299,8 @@ def rebuild_engage(doc: dict, out: Path) -> list[str]:
     text_font = doc["assets"]["text-font-latin"]
 
     def own(page: str) -> str:
-        # a tool may inline a Manrope of its own: use the template's (it carries the licence)
+        # a tool may leave url(MANROPE) or inline a Manrope of its own: use the template's (it carries the licence)
+        page = page.replace("url(MANROPE)", f"url({text_font})")
         page = re.sub(r"(@font-face\{font-family:\s*'?Manrope'?[^}]*?url\()data:font/woff2;base64,[A-Za-z0-9+/=]+",
                       lambda m: m.group(1) + text_font, page)
         return P.retoken(page)
@@ -303,15 +325,21 @@ def rebuild_engage(doc: dict, out: Path) -> list[str]:
     return done
 
 
-def ensure_posters(cfg: dict) -> None:
+def ensure_posters(sp: Splice) -> None:
     """splice_template reads its three posters from template/media/posters; on a first
     build they do not exist yet, so a blank stands in until posters.py shoots them."""
-    blank = base64.b64decode("iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMB/6X8nVYAAAAASUVORK5CYII=")
+    blank_png = base64.b64decode(
+        "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMB/6X8nVYAAAAASUVORK5CYII="
+    )
+    blank_jpg = base64.b64decode(
+        "/9j/4AAQSkZJRgABAQEASABIAAD/2wBDAP//////////////////////////////////////////////////////////////////////////////////////"
+        "wAALCAABAAEBAREA/8QAFAABAAAAAAAAAAAAAAAAAAAACf/EABQQAQAAAAAAAAAAAAAAAAAAAAD/2gAIAQEAAD8AVN//2Q=="
+    )
     for k in ("swarm", "hive", "matrix"):
-        p = ROOT / cfg[k]["poster"]
+        p = sp.path(sp.cfg[k]["poster"])
         if not p.exists():
             p.parent.mkdir(parents=True, exist_ok=True)
-            p.write_bytes(blank)
+            p.write_bytes(blank_jpg if p.suffix.lower() in (".jpg", ".jpeg") else blank_png)
 
 
 def main() -> None:
@@ -335,9 +363,11 @@ def main() -> None:
         for line in strip_brand(doc):
             print("strip:", line)
     print("fonts synced:", sync_fonts(doc) or "none changed")
-    cfg = load_config(Path(a.config))
-    ensure_posters(cfg)
-    print("splice:", Splice(cfg, Path(a.config).parent).run(doc))
+    cfg_path = Path(a.config).resolve()
+    cfg = load_config(cfg_path)
+    sp = Splice(cfg, cfg_path.parent)
+    ensure_posters(sp)
+    print("splice:", sp.run(doc))
     doc["modified"] = dt.datetime.now(dt.timezone.utc).strftime("%Y-%m-%dT%H:%M:%S.000Z")
     write_doc(out, raw, m, doc, backup=out.exists())
     print(f"wrote {out}")
@@ -349,7 +379,7 @@ def main() -> None:
         subprocess.run([sys.executable, str(HERE / "posters.py"), "--template", str(out)], check=True)
         # the splice embeds the three posters it reads from disk: re-splice with the fresh ones
         raw, m, doc = read_doc(out)
-        Splice(cfg, Path(a.config).parent).run(doc)
+        sp.run(doc)
         write_doc(out, raw, m, doc, backup=False)
     if not a.no_stamp:
         subprocess.run(["node", str(ROOT / "scripts" / "stamp-agent-notes.mjs"), str(out)], check=True)

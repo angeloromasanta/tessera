@@ -223,13 +223,13 @@ const loader = `
 (async () => {
   var fail = function (msg) {
     var d = document.createElement('div')
-    d.style.cssText = 'position:fixed;inset:0;display:flex;align-items:center;justify-content:center;background:#0D1B2E;color:#F2F0EA;font:16px/1.6 sans-serif;text-align:center;padding:40px;z-index:99999'
-    d.innerHTML = msg
+    d.style.cssText = 'position:fixed;inset:0;display:flex;align-items:center;justify-content:center;background:#0D1B2E;color:#F2F0EA;font:16px/1.6 sans-serif;text-align:center;padding:40px;z-index:99999;white-space:pre-line'
+    d.textContent = msg
     document.body.appendChild(d)
     var s = document.getElementById('tessera-splash'); if (s) s.remove()
   }
   if (typeof DecompressionStream === 'undefined') {
-    fail('This file needs a browser from 2023 or later (Chrome 80+, Edge, Firefox 113+, Safari 16.4+).<br>The document itself is intact \\u2014 open this file in a newer browser.')
+    fail('This file needs a browser from 2023 or later (Chrome 80+, Edge, Firefox 113+, Safari 16.4+).\\nThe document itself is intact \\u2014 open this file in a newer browser.')
     return
   }
   var inflate = async function (id) {
@@ -246,7 +246,11 @@ const loader = `
     document.head.appendChild(st)
     var js = await inflate('tessera-rt')
     var url = URL.createObjectURL(new Blob([js], { type: 'text/javascript' }))
-    await import(url)
+    try {
+      await import(url)
+    } finally {
+      URL.revokeObjectURL(url)
+    }
   } catch (e) {
     fail('This file could not start: ' + (e && e.message ? e.message : e))
   }

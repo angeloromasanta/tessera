@@ -114,9 +114,13 @@ try:
         call("POST", "/api/session", {"s": S, "active": {"code": ACT, "kind": "activity", "question": "Play"}}, key=True)
         frame = None
         for _ in range(50):
-            frame = next((f for f in ph.frames if f != ph.main_frame and f.query_selector("#o")), None)
-            if frame and "step 0" in (frame.inner_text("#o") or ""):
-                break
+            try:   # the frame may be navigating (a new srcdoc): look again next round
+                frame = next((f for f in ph.frames if f != ph.main_frame and f.query_selector("#o")), None)
+                if frame and "step 0" in (frame.inner_text("#o") or ""):
+                    break
+            except Exception as e:
+                if "context was destroyed" not in str(e) and "detached" not in str(e):
+                    raise
             ph.wait_for_timeout(200)
         assert frame, "activity frame never loaded"
         ph.wait_for_timeout(3000)

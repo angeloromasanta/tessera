@@ -69,7 +69,7 @@ NOTES = ("Guess the number. State 0: the question, the join code and a count; no
 
 def fill(template, cfg):
     src = (HERE / template).read_text(encoding="utf-8")
-    block = json.dumps(cfg, ensure_ascii=False, indent=2)
+    block = json.dumps(cfg, ensure_ascii=False, indent=2).replace("<", "\\u003c")
     out, n = re.subn(r"/\*CONFIG\*/.*?/\*END\*/", lambda m: "/*CONFIG*/" + block + "/*END*/", src, flags=re.S)
     assert n == 1, template
     return out
@@ -114,6 +114,18 @@ def run(*args, quiet=True):
     return r.stdout
 
 
+def _ls_ids(out: str) -> set[str]:
+    return {parts[1] for ln in out.splitlines()[1:] if len(parts := ln.split()) >= 2}
+
+
+def _existing_codes(deck: pathlib.Path | None) -> set[str]:
+    if not deck or not deck.is_file():
+        return set()
+    doc = deckio.load(deck)
+    return {e["code"] for s in doc.get("slides", []) for e in s.get("elements", [])
+            if e.get("type") == "poll" and e.get("code")}
+
+
 def main():
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("questions")
@@ -129,7 +141,8 @@ def main():
         (build / sub).mkdir(parents=True, exist_ok=True)
     questions = json.loads(qfile.read_text(encoding="utf-8"))
     deck = pathlib.Path(a.deck).resolve() if a.deck else None
-    have = run(TOOLS / "slide.py", "ls", deck) if deck and not a.build_only else ""
+    have_ids = _ls_ids(run(TOOLS / "slide.py", "ls", deck)) if deck and not a.build_only else set()
+    used_codes = _existing_codes(deck)
     for q in questions:
         if a.ids and q["id"] not in a.ids:
             continue
@@ -157,7 +170,7 @@ def main():
         run(TOOLS / "slide.py", "asset", deck, f"page-guess-{qid}", baked)
         run(TOOLS / "slide.py", "asset", deck, f"img-guess-{qid}", poster)
         run(TOOLS / "slide.py", "asset", deck, f"activity-guess-{qid}", phone)
-        if re.search(rf"\b{re.escape(sid)}\b", have):
+        if sid in have_ids:
             print("updated", sid)
             continue
         layout = deckio.layout_id(deckio.load(deck), "content")
@@ -167,6 +180,7 @@ def main():
         if meta["after"]:
             args += ["--after", meta["after"]]
         run(*args)
+        have_ids.add(sid)
         run(TOOLS / "slide.py", "pull", deck, sid)
         work = deck.parent / "build" / "work" / f"{sid}.json"
         slide = json.loads(work.read_text(encoding="utf-8"))
@@ -180,7 +194,7 @@ def main():
             for e in keep:
                 if e["id"] == "footer" and foot:
                     e["html"] = foot["html"]
-        code = "".join(random.choice(ALPHABET) for _ in range(6))
+        code = deckio.mint_poll_code(used_codes)
         slide["elements"] = [
             {"id": "aq-poll", "type": "poll", "x": 72, "y": 150, "w": 400, "h": 400, "rotation": 0, "opacity": 0,
              "question": "Guess: " + cfg["question"], "code": code, "fontSize": 38, "color": deckio.ink(deck),

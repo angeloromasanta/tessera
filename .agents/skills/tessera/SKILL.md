@@ -61,8 +61,12 @@ yourself if the person agrees.
 ```bash
 git clone https://github.com/angeloromasanta/tessera.git   # skip inside the repo itself
 cd tessera/slides && npm install && npm run build:single && cd ../..
-pip install playwright && python -m playwright install chromium   # screenshots (shoot.py)
+pip install Pillow websocket-client PyYAML                 # screenshots, images, figure KB
 ```
+
+Add `python-pptx` for PowerPoint conversion, `openpyxl` for `slide.py poll export`,
+and `pip install playwright && python -m playwright install chromium` only if
+Chrome or Edge is not installed or when rehearsing games.
 
 A `.env` at the workspace root (the tools find it by walking up from the
 current folder; every key: `$GUIDE/README.md`, "Configuration"):

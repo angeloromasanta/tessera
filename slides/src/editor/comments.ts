@@ -10,23 +10,31 @@ import type { Store } from '../store'
 import { uid } from '../model'
 import { t } from '../i18n'
 
+function readAuthor(): string | null {
+  try { return localStorage.getItem('tessera-author') } catch { return null }
+}
+
+function saveAuthor(name: string): void {
+  try { localStorage.setItem('tessera-author', name) } catch { /* storage unavailable */ }
+}
+
 /** The commenter's name, remembered per browser (localStorage, never sent
  *  anywhere); asked for on first use. */
 export function commentAuthor(): string | null {
-  let name = localStorage.getItem('tessera-author')
+  let name = readAuthor()
   if (!name) {
     name = window.prompt(t('Your name (shown on comments):'))?.trim() || ''
     if (!name) return null
-    localStorage.setItem('tessera-author', name)
+    saveAuthor(name)
   }
   return name
 }
 
 /** Re-ask for the name; existing threads keep their original author. */
 export function changeCommentAuthor(): string | null {
-  const next = window.prompt(t('Your name (shown on new comments):'), localStorage.getItem('tessera-author') ?? '')?.trim()
+  const next = window.prompt(t('Your name (shown on new comments):'), readAuthor() ?? '')?.trim()
   if (!next) return null
-  localStorage.setItem('tessera-author', next)
+  saveAuthor(next)
   return next
 }
 
@@ -41,6 +49,7 @@ function relTime(iso: string): string {
 
 export class CommentsUI {
   private layer: HTMLElement
+  private closePop: (() => void) | null = null
 
   constructor(
     private store: Store,
@@ -87,6 +96,7 @@ export class CommentsUI {
   }
 
   private openThread(commentId: string, anchor: HTMLElement) {
+    this.closePop?.()
     document.querySelector('.ed-comment-pop')?.remove()
     const slide = this.store.slide
     const c = slide.comments?.find((x) => x.id === commentId)
@@ -94,6 +104,17 @@ export class CommentsUI {
 
     const pop = document.createElement('div')
     pop.className = 'ed-comment-pop'
+    let closeTimer = 0
+    const close = (ev: PointerEvent) => {
+      if (!pop.contains(ev.target as Node)) dismiss()
+    }
+    const dismiss = () => {
+      clearTimeout(closeTimer)
+      pop.remove()
+      document.removeEventListener('pointerdown', close, true)
+      if (this.closePop === dismiss) this.closePop = null
+    }
+    this.closePop = dismiss
 
     const head = document.createElement('div')
     head.className = 'ed-comment-pop-head'
@@ -103,7 +124,7 @@ export class CommentsUI {
       : typeof c.x === 'number' ? t('Comment · point ({x}, {y})', { x: c.x!, y: c.y! }) : t('Comment · slide')
     const me = document.createElement('button')
     me.className = 'ed-comment-me'
-    me.textContent = t('you: {name} ✎', { name: localStorage.getItem('tessera-author') ?? '—' })
+    me.textContent = t('you: {name} ✎', { name: readAuthor() ?? '—' })
     me.title = t('Change the name used for your new comments and replies')
     me.addEventListener('click', () => {
       const next = changeCommentAuthor()
@@ -151,7 +172,7 @@ export class CommentsUI {
           const live = this.store.slide.comments?.find((x) => x.id === commentId)
           if (live) live.replies = [...(live.replies ?? []), { id: uid('cmt'), author, text, at: new Date().toISOString() }]
         })
-        pop.remove()
+        dismiss()
         this.refresh()
       }),
       mkBtn(c.resolved ? t('Reopen') : t('Resolve'), () => {
@@ -159,7 +180,7 @@ export class CommentsUI {
           const live = this.store.slide.comments?.find((x) => x.id === commentId)
           if (live) live.resolved = !live.resolved
         })
-        pop.remove()
+        dismiss()
         this.refresh()
       }),
       mkBtn(t('Delete'), () => {
@@ -168,7 +189,7 @@ export class CommentsUI {
           s.comments = (s.comments ?? []).filter((x) => x.id !== commentId)
           if (!s.comments.length) delete s.comments
         })
-        pop.remove()
+        dismiss()
         this.refresh()
       }),
     )
@@ -180,12 +201,6 @@ export class CommentsUI {
     document.body.appendChild(pop)
     reply.focus()
 
-    const close = (ev: PointerEvent) => {
-      if (!pop.contains(ev.target as Node)) {
-        pop.remove()
-        document.removeEventListener('pointerdown', close, true)
-      }
-    }
-    setTimeout(() => document.addEventListener('pointerdown', close, true))
+    closeTimer = window.setTimeout(() => document.addEventListener('pointerdown', close, true))
   }
 }

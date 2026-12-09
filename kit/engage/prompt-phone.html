@@ -168,9 +168,14 @@ function blankMine() { fresh(ctxM, cvM); }
 blankMine();
 
 function workerMain() {
-  const HIDE = ['self', 'globalThis', 'fetch', 'XMLHttpRequest', 'WebSocket', 'importScripts', 'postMessage',
-    'setTimeout', 'setInterval', 'indexedDB', 'caches', 'navigator', 'close'];
   const post = self.postMessage.bind(self);
+  const HIDE = ['self', 'globalThis', 'fetch', 'XMLHttpRequest', 'WebSocket', 'importScripts', 'postMessage',
+    'setTimeout', 'setInterval', 'indexedDB', 'caches', 'BroadcastChannel', 'EventSource', 'navigator', 'close'];
+  for (const k of ['fetch', 'WebSocket', 'XMLHttpRequest', 'importScripts', 'indexedDB', 'caches',
+      'BroadcastChannel', 'EventSource', 'postMessage', 'close', 'navigator']) {
+    try { delete self[k]; } catch (e) {}
+    try { Object.defineProperty(self, k, { value: undefined, configurable: false, writable: false }); } catch (e) {}
+  }
   let c = null, ctx = null, fn = null;
   function compile(code) {
     const f = new Function(...HIDE, '"use strict";' + code + '\n;return typeof draw==="function"?draw:null')();
@@ -203,11 +208,12 @@ function workerMain() {
   };
 }
 
-/* Main-thread fallback: `while (c)` becomes `while (__g() && (c))`, and the same
-   for the test of a classic `for`. __g throws once a frame has gone on too long. */
+/* Sandboxed iframe fallback (when Worker/OffscreenCanvas is unavailable, or ?main):
+   runs in an opaque sandbox="allow-scripts" iframe under CSP default-src 'none' so
+   untrusted AI JS never executes on the host page. Loops are still guarded with __g(). */
 function guard(src) {
   let out = '', i = 0; const n = src.length;
-  const skip = j => {                       // j at a quote, a // or a /*: the index after it
+  const skip = j => {
     const q = src[j];
     if (q === '/') { if (src[j + 1] === '/') { const k = src.indexOf('\n', j); return k < 0 ? n : k; }
       const k = src.indexOf('*/', j + 2); return k < 0 ? n : k + 2; }
@@ -239,15 +245,40 @@ function guard(src) {
   return out;
 }
 
+function frameSrcdoc(token, w, h) {
+  return `<!doctype html><meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'unsafe-inline' 'unsafe-eval'">`
+    + `<canvas id="c" width="${w}" height="${h}"></canvas><script>(function(){`
+    + `var TOK=${JSON.stringify(token)},STUCK=${JSON.stringify(STUCK)};`
+    + `var HIDE=['window','self','globalThis','document','parent','top','frames','location','navigator','fetch','XMLHttpRequest','WebSocket','postMessage','setTimeout','setInterval','requestAnimationFrame','alert','open','close'];`
+    + `var c=document.getElementById('c'),ctx=c.getContext('2d',{willReadFrequently:true}),fn=null,gn=0,gt=0;`
+    + `var post=window.parent.postMessage.bind(window.parent);`
+    + `function fresh(){if(ctx.reset)ctx.reset();else c.width=c.width;ctx.fillStyle='#fff';ctx.fillRect(0,0,c.width,c.height);ctx.scale(c.width/320,c.height/180);}`
+    + `function compile(code,guarded){var tail='\\n;return typeof draw==="function"?draw:null';var mk=function(s){return new Function('__g',...HIDE,'"use strict";'+s+tail);};mk(code);var make;try{make=mk(guarded);}catch(e){make=mk(code);}var f=make(function(){if(++gn>2e6||((gn&1023)===0&&Date.now()-gt>400))throw new Error(STUCK);return true;});if(!f)throw new Error('no draw function');return f;}`
+    + `function paint(f,t){gn=0;gt=Date.now();fresh();f(ctx,t);}`
+    + `window.addEventListener('message',function(e){var m=e.data;if(!m||m.tok!==TOK)return;try{`
+    + `if('code' in m){fn=null;var f=compile(m.code,m.guarded);for(var k=0;k<24;k++)paint(f,k/24);fn=f;post({tok:TOK,id:m.id,ok:1},'*');return;}`
+    + `if('t' in m){if(!fn){post({tok:TOK,f:m.f},'*');return;}paint(fn,m.t);var img=ctx.getImageData(0,0,c.width,c.height);post({tok:TOK,f:m.f,w:c.width,h:c.height,buf:img.data.buffer},'*',[img.data.buffer]);}`
+    + `}catch(err){fn=null;post({tok:TOK,id:m.id,f:m.f,err:err&&err.message===STUCK?STUCK:String(err)},'*');}});`
+    + `post({tok:TOK,ready:1},'*');`
+    + `})();<\/script>`;
+}
+
 const said = e => e && e.message === STUCK ? STUCK : String(e);
 const run = {
-  mode: '', w: null, ready: null, loaded: false, wait: null, sent: 0, frameN: 0, loadN: 0, fn: null,
-  onBroken: null,                              // a drawing that ran at first and then failed
+  mode: '', w: null, iframe: null, ftok: '', ready: null, loaded: false, wait: null, sent: 0, frameN: 0, loadN: 0,
+  onBroken: null,
   boot() {
-    if (FORCE_MAIN || typeof Worker === 'undefined' || typeof Blob === 'undefined') { this.mode = 'main'; this.ready = Promise.resolve(); return; }
+    if (FORCE_MAIN || typeof Worker === 'undefined' || typeof Blob === 'undefined') {
+      this.mode = 'frame'; this.ready = this.spawnFrame(); return;
+    }
     this.ready = new Promise(done => {
       let settled = false;
-      const fall = () => { if (settled) return; settled = true; try { this.w && this.w.terminate(); } catch (e) {} this.w = null; this.mode = 'main'; done(); };
+      const fall = () => {
+        if (settled) return; settled = true;
+        try { this.w && this.w.terminate(); } catch (e) {}
+        this.w = null; this.mode = 'frame';
+        this.spawnFrame().then(done);
+      };
       try {
         this.spawn(m => {
           if (settled) return;
@@ -260,11 +291,40 @@ const run = {
   spawn(first, fail) {
     const url = URL.createObjectURL(new Blob(['(' + workerMain.toString() + ')()'], { type: 'text/javascript' }));
     const w = this.w = new Worker(url);
+    setTimeout(() => URL.revokeObjectURL(url), 5000);
     w.onerror = () => { if (fail) fail(); };
     w.onmessage = e => { const m = e.data; if (first) { const f = first; first = null; if (m.bmp) m.bmp.close(); f(m); return; } this.got(m); };
     w.postMessage({ init: 1, w: cvM.width, h: cvM.height });
   },
-  restart() { try { this.w.terminate(); } catch (e) {} this.loaded = false; this.sent = 0; this.spawn(() => {}, null); },
+  spawnFrame() {
+    if (this.iframe) { try { this.iframe.remove(); } catch (e) {} this.iframe = null; }
+    const a = new Uint8Array(12); crypto.getRandomValues(a);
+    const tok = this.ftok = Array.from(a, b => b.toString(16).padStart(2, '0')).join('');
+    const ifr = this.iframe = document.createElement('iframe');
+    ifr.setAttribute('sandbox', 'allow-scripts');
+    ifr.style.display = 'none';
+    return new Promise(resolve => {
+      let done = false;
+      const onMsg = e => {
+        if (e.source !== ifr.contentWindow) return;
+        const m = e.data;
+        if (!m || m.tok !== tok) return;
+        if (m.ready && !done) { done = true; resolve(); return; }
+        this.got(m);
+      };
+      if (this._fmsg) window.removeEventListener('message', this._fmsg);
+      this._fmsg = onMsg;
+      window.addEventListener('message', onMsg);
+      ifr.srcdoc = frameSrcdoc(tok, cvM.width, cvM.height);
+      document.body.appendChild(ifr);
+      setTimeout(() => { if (!done) { done = true; resolve(); } }, 2500);
+    });
+  },
+  restart() {
+    this.loaded = false; this.sent = 0;
+    if (this.mode === 'worker') { try { this.w.terminate(); } catch (e) {} this.spawn(() => {}, null); }
+    else { this.ready = this.spawnFrame(); }
+  },
   got(m) {
     if (m.id && this.wait && m.id === this.wait.id) {
       clearTimeout(this.wait.timer); const done = this.wait.done; this.wait = null;
@@ -274,52 +334,35 @@ const run = {
       this.sent = 0;
       if (m.err) { this.loaded = false; this.onBroken && this.onBroken(m.err); }
       else if (m.bmp && this.loaded) { ctxM.setTransform(1, 0, 0, 1, 0, 0); ctxM.drawImage(m.bmp, 0, 0); }
+      else if (m.buf && this.loaded) {
+        ctxM.setTransform(1, 0, 0, 1, 0, 0);
+        ctxM.putImageData(new ImageData(new Uint8ClampedArray(m.buf), m.w, m.h), 0, 0);
+      }
     }
     if (m.bmp) m.bmp.close();
   },
   /* Resolves {ok:true} when the code compiled and drew 24 frames, else {err}. */
   async load(code) {
     await this.ready;
-    this.loaded = false; this.fn = null;
-    if (this.mode === 'worker') return new Promise(done => {
+    this.loaded = false;
+    return new Promise(done => {
       const id = ++this.loadN;
       this.wait = { id, done, timer: setTimeout(() => { this.wait = null; this.restart(); done({ err: STUCK }); }, 2500) };
-      this.sent = 0; this.w.postMessage({ id, code });
+      this.sent = 0;
+      if (this.mode === 'worker') this.w.postMessage({ id, code });
+      else this.iframe.contentWindow.postMessage({ tok: this.ftok, id, code, guarded: guard(code) }, '*');
     });
-    try {
-      const f = this.compileMain(code);
-      for (let k = 0; k < 24; k++) this.paintMain(f, k / 24);
-      this.fn = f; this.loaded = true; return { ok: true };
-    } catch (e) { blankMine(); return { err: said(e) }; }
   },
-  compileMain(code) {
-    const HIDE = ['window', 'self', 'globalThis', 'document', 'parent', 'top', 'frames', 'location', 'navigator', 'fetch',
-      'XMLHttpRequest', 'WebSocket', 'postMessage', 'setTimeout', 'setInterval', 'requestAnimationFrame', 'alert', 'open', 'close',
-      'TesseraGame', 'TESSERA_ACTIVITY', 'TESSERA_EMBED'];
-    const tail = '\n;return typeof draw==="function"?draw:null';
-    const mk = s => new Function('__g', ...HIDE, '"use strict";' + s + tail);
-    mk(code);                                  // the AI's own syntax errors, in its own words
-    let make; try { make = mk(guard(code)); } catch (e) { make = mk(code); }
-    const f = make(() => {
-      if (++this.gn > 2e6 || ((this.gn & 1023) === 0 && Date.now() - this.gt > 400)) throw new Error(STUCK);
-      return true;
-    });
-    if (!f) throw new Error('no draw function');
-    return f;
-  },
-  paintMain(f, t) { this.gn = 0; this.gt = Date.now(); fresh(ctxM, cvM); f(ctxM, t); },
   frame() {
     if (!this.loaded) return;
-    if (this.mode === 'worker') {
-      if (this.sent) {
-        if (Date.now() - this.sent > 2000) { this.restart(); this.onBroken && this.onBroken(STUCK); }
-        return;
-      }
-      this.sent = Date.now(); this.w.postMessage({ f: ++this.frameN, t: now() });
-    } else if (this.fn) {
-      try { this.paintMain(this.fn, now()); }
-      catch (e) { this.loaded = false; this.onBroken && this.onBroken(said(e)); }
+    if (this.sent) {
+      if (Date.now() - this.sent > 2000) { this.restart(); this.onBroken && this.onBroken(STUCK); }
+      return;
     }
+    this.sent = Date.now();
+    const f = ++this.frameN, t = now();
+    if (this.mode === 'worker') this.w.postMessage({ f, t });
+    else if (this.iframe && this.iframe.contentWindow) this.iframe.contentWindow.postMessage({ tok: this.ftok, f, t }, '*');
   }
 };
 run.boot();

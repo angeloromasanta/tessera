@@ -10,9 +10,9 @@
 // after somebody answered still has every answer it collected.
 
 import {
-  preflight, json, body, badCode,
+  preflight, json, body, badCode, codeFrom, hasLecturer,
   MAX_ANSWER_CHARS, MAX_ANSWERS, MAX_NAME_CHARS,
-  getPoll, setPoll, addAnswer, listAnswers,
+  addAnswerChecked,
 } from './_lib.js'
 
 export default async function handler(req, res) {
@@ -20,7 +20,8 @@ export default async function handler(req, res) {
   if (req.method !== 'POST') return json(res, 405, { error: 'method not allowed' })
 
   const b = body(req)
-  const code = String(b.code ?? '').trim().toLowerCase()
+  const { mismatch, code } = codeFrom(req, b)
+  if (mismatch) return json(res, 400, { error: 'code mismatch' })
   if (badCode(code)) return json(res, 400, { error: 'bad code' })
 
   const text = String(b.text ?? '').trim()
@@ -34,27 +35,16 @@ export default async function handler(req, res) {
   const name = String(b.name ?? '').trim().replace(/\s+/g, ' ').slice(0, MAX_NAME_CHARS)
 
   try {
-    // A closed bucket (poll doc `closed: true`) keeps its answers readable but
-    // takes no more: set it once a talk is over, so a QR or join link that
-    // outlives the room (a deck shared on Moodle) cannot add to the record.
-    const poll = await getPoll(code)
-    if (poll?.closed) return json(res, 403, { error: 'This question is closed.', closed: true })
-    const existing = await listAnswers(code)
-    if (existing.length >= MAX_ANSWERS) {
-      return json(res, 429, { error: 'this poll is full' })
-    }
-    await addAnswer(code, text, name || undefined)
-
-    // Seed question/createdAt only when the poll doc is new — never overwrite a
-    // question the presenter set from the editor.
-    if (!poll?.question && b.question) {
-      await setPoll(code, { question: String(b.question).slice(0, 2000), createdAt: new Date().toISOString() })
-    } else if (!poll) {
-      await setPoll(code, { createdAt: new Date().toISOString() })
-    }
-
-    return json(res, 200, { ok: true, count: existing.length + 1 })
+    const r = await addAnswerChecked(code, {
+      text,
+      name: name || undefined,
+      maxAnswers: MAX_ANSWERS,
+      question: b.question,
+      lecturer: hasLecturer(req),
+    })
+    return json(res, r.status, r.body)
   } catch (e) {
-    return json(res, 500, { error: String(e?.message ?? e) })
+    console.error('answer:', e)
+    return json(res, 500, { error: 'internal server error' })
   }
 }

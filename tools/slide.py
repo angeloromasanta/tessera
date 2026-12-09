@@ -86,10 +86,13 @@ import importlib.util
 import json
 import os
 import re
+import secrets
 import shutil
 import subprocess
 import sys
 import time
+import urllib.parse
+import urllib.request
 import uuid
 from pathlib import Path
 
@@ -232,7 +235,13 @@ def deck_lock(path, wait=60.0, stale=120.0):
         except FileExistsError:
             with contextlib.suppress(OSError):
                 if time.time() - lock.stat().st_mtime > stale:
-                    lock.unlink(missing_ok=True)  # a crashed writer's lock
+                    stale_tmp = build / f".{path.name}.lock.stale.{os.getpid()}.{secrets.token_hex(4)}"
+                    try:
+                        lock.rename(stale_tmp)
+                    except OSError:
+                        pass
+                    else:
+                        stale_tmp.unlink(missing_ok=True)
             if time.time() > deadline:
                 raise SystemExit(f"{lock} held for {wait:.0f} s — another writer is stuck") from None
             time.sleep(0.1)
@@ -275,16 +284,18 @@ class FileDeck:
             text, doc = self._read()
             new = apply_patches(doc, patches)  # Conflict propagates
             _check_shell(self.path, doc, new)
-            payload = json.dumps(new, ensure_ascii=False, separators=(",", ":")).replace("<", "\\u003c")
-            m = DOC_RE.search(text)
-            out = text[:m.start(2)] + payload + text[m.end(2):]
             _rotate_bak(self.path)
-            tmp = self.path.with_suffix(".tmp")
-            tmp.write_text(out, encoding="utf-8")
-            json.loads(DOC_RE.search(tmp.read_text(encoding="utf-8")).group(2))
-            os.replace(tmp, self.path)
+            deckio.write_deck_atomic(self.path, text, new)
             if structure and STAMP.exists() and shutil.which("node"):
-                subprocess.run(["node", str(STAMP), str(self.path)], capture_output=True)
+                cmd = ["node", str(STAMP)]
+                notes_mod = config.agent_notes()
+                if notes_mod:
+                    cmd += ["--notes", str(notes_mod)]
+                cmd.append(str(self.path))
+                r = subprocess.run(cmd, capture_output=True, text=True, encoding="utf-8", errors="replace")
+                if r.returncode:
+                    msg = (r.stderr or r.stdout or "").strip()
+                    print(f"warning: stamp-agent-notes failed (exit {r.returncode}): {msg}", file=sys.stderr)
             self.doc = self._read()[1]
         return {"status": "applied"}
 
@@ -318,11 +329,11 @@ class LiveDeck:
             if len(match) != 1:
                 raise SystemExit(f"no unique live session '{target}'")
             self.session = match[0]
-        from urllib.parse import urlparse, unquote
-        u = urlparse(self.session["file"])
-        p = unquote(u.path)
-        if re.match(r"^/[A-Za-z]:", p):
-            p = p[1:]
+        u = urllib.parse.urlparse(self.session["file"])
+        if u.netloc and u.netloc.lower() != "localhost":
+            p = urllib.request.url2pathname(f"//{u.netloc}{u.path}")
+        else:
+            p = urllib.request.url2pathname(u.path)
         self.path = Path(p)
         self.build = self.path.parent / "build"
         self.sid = self.session["sessionId"]
@@ -374,17 +385,17 @@ class LiveDeck:
         with FileDeck._lock(self):
             text = self.path.read_text(encoding="utf-8")
             m = DOC_RE.search(text)
+            if not m:
+                return
             old = json.loads(m.group(2))
+            if old.get("docId") and self.doc.get("docId") and old["docId"] != self.doc["docId"]:
+                return
             doc = dict(self.doc)
             if "collab" in old:  # the editor's read leaves out `collab` (an inert upstream field): keep the file's
                 doc["collab"] = old["collab"]
-            payload = json.dumps(doc, ensure_ascii=False, separators=(",", ":")).replace("<", "\\u003c")
-            out = text[:m.start(2)] + payload + text[m.end(2):]
+            _check_shell(self.path, old, doc)
             _rotate_bak(self.path)
-            tmp = self.path.with_suffix(".tmp")
-            tmp.write_text(out, encoding="utf-8")
-            json.loads(DOC_RE.search(tmp.read_text(encoding="utf-8")).group(2))
-            os.replace(tmp, self.path)
+            deckio.write_deck_atomic(self.path, text, doc)
 
 
 def _sessions(b, uri=None, wait=6.0):
@@ -542,13 +553,15 @@ def _check_shell(path, doc, new_doc):
         raise SystemExit(deckio.old_shell_message(str(path), bad))
 
 
-def commit(deck, new_doc, args, structure=False):
+def commit(deck, new_doc, args, structure=False, quiet=False):
     patches = diff(deck.doc, new_doc)
     if not patches:
-        print("no change")
+        if not quiet:
+            print("no change")
         return
     if getattr(args, "dry_run", False):
-        print(_lines(patches))
+        if not quiet:
+            print(_lines(patches))
         return
     _check_claims(deck, patches, agent_name(args))
     try:
@@ -557,9 +570,10 @@ def commit(deck, new_doc, args, structure=False):
         raise SystemExit(f"conflict: {e} — someone changed it first; re-run the command "
                          "(or pull again) to build on their edit")
     _log(deck, agent_name(args), patches)
-    where = "live editor" if deck.live else deck.path.name
-    print(f"applied {len(patches)} change(s) to {where}: "
-          + ", ".join(sorted({_fmt(p['path'][:2]) for p in patches}))[:300])
+    if not quiet:
+        where = "live editor" if deck.live else deck.path.name
+        print(f"applied {len(patches)} change(s) to {where}: "
+              + ", ".join(sorted({_fmt(p['path'][:2]) for p in patches}))[:300])
 
 
 def _claims_file(deck):
@@ -657,7 +671,8 @@ def cmd_info(args):
                 "elements": [f"{e['id']}:{e['type']}@{e['x']},{e['y']} {e['w']}x{e['h']}" for e in l["elements"]]}
                for l in d.get("layouts", [])]
     elif sec.startswith("layout:"):
-        out = next((slim(l) for l in d.get("layouts", []) if l["id"] == sec[7:]), None)
+        lay = deckio.layout_for(d, sec[7:])
+        out = slim(lay) if lay else None
     elif sec == "assets":
         used = asset_refs(d["slides"]) | asset_refs(d.get("layouts", [])) | asset_refs(d.get("fonts", []))
         out = {k: {"kb": len(v) // 1024, "used": k in used} for k, v in sorted(d.get("assets", {}).items())}
@@ -892,9 +907,28 @@ def cmd_new(args):
     slide = {"id": args.id or fresh_id(new, "s-" + _role_name(lay["id"])),
              "name": args.name or lay.get("name", args.layout), "background": lay.get("background", "#FFFFFF"),
              "transition": lay.get("transition", "morph"), "notes": "", "elements": els}
+    if any(s["id"] == slide["id"] for s in new["slides"]):
+        raise SystemExit(f"slide '{slide['id']}' exists already")
     _insert(new["slides"], slide, args.after, args.first)
     commit(deck, new, args, structure=True)
     print(f"new slide {slide['id']}")
+
+
+def _find_copy_source(doc, sid, allow_role=True):
+    for s in doc["slides"]:
+        if s["id"] == sid:
+            return s
+    if allow_role:
+        role = sid[3:] if sid.startswith("sl-") else sid
+        if role:
+            pref = next((s for s in doc["slides"]
+                         if s["id"].startswith("sl-") and s["id"].endswith("-" + role)), None)
+            if pref:
+                return pref
+            any_suf = next((s for s in doc["slides"] if s["id"].endswith("-" + role)), None)
+            if any_suf:
+                return any_suf
+    raise SystemExit(f"no slide '{sid}'. Run: slide.py ls TARGET")
 
 
 def cmd_copy(args):
@@ -902,16 +936,17 @@ def cmd_copy(args):
     if args.src_deck is None:
         args.src_deck = str(config.template())
     src = FileDeck(Path(args.src_deck)) if args.src_deck else deck
-    s = copy.deepcopy(find(src.doc, args.src_id))
+    s = copy.deepcopy(_find_copy_source(src.doc, args.src_id, allow_role=(src is not deck)))
     new = copy.deepcopy(deck.doc)
     s["id"] = args.id or fresh_id(new, s["id"])
+    if any(x["id"] == s["id"] for x in new["slides"]):
+        raise SystemExit(f"slide '{s['id']}' exists already")
     s.pop("stateOf", None)
     # A copied poll must not share its source's answer bucket.
-    from md_to_deck import mint_poll_code
     used = {e.get("code") for x in new["slides"] + src.doc["slides"] for e in x["elements"] if e["type"] == "poll"}
     for e in s["elements"]:
         if e["type"] == "poll":
-            e["code"] = mint_poll_code(used)
+            e["code"] = deckio.mint_poll_code(used)
             used.add(e["code"])
             print(f"  poll {e['id']}: fresh answer bucket {e['code']}")
     # A figure still on the live server is copied as the page itself: the
@@ -926,21 +961,19 @@ def cmd_copy(args):
                 print(f"  ! asset {k} differs in the target; kept the target's (--overwrite-assets to replace)")
                 continue
             new["assets"][k] = src_assets[k]
-    from md_to_deck import MATRIX_PAGE, apply_axes, parse_axes, parse_quads
-    is_matrix = any(e["type"] == "embed" and str(e.get("asset", "")).startswith(MATRIX_PAGE) for e in s["elements"])
+    is_matrix = any(e["type"] == "embed" and str(e.get("asset", "")).startswith(deckio.MATRIX_PAGE) for e in s["elements"])
     if getattr(args, "axes", None) and not is_matrix:
         raise SystemExit(f"--axes: {args.src_id} is not a hive-matrix slide")
     if is_matrix:
         # every matrix slide carries its own page, with its axes in CONFIG
-        axes = parse_axes(args.axes) if args.axes else None
+        axes = deckio.parse_axes(args.axes) if args.axes else None
         if axes is None:
             print("  ! no --axes: this slide keeps the template's example axes — set them with slide.py axes")
         cur = src.doc["assets"].get(next(e["asset"] for e in s["elements"] if e["type"] == "embed"
-                                         and str(e.get("asset", "")).startswith(MATRIX_PAGE)))
+                                         and str(e.get("asset", "")).startswith(deckio.MATRIX_PAGE)))
         if axes is None:
-            import re as _re
-            axes = json.loads(_re.search(r"^  axes:(\[.*\]),$", cur, _re.M).group(1))
-        key = apply_axes(new, s, axes, parse_quads(args.quads) if args.quads else None, base_page=cur)
+            axes = json.loads(re.search(r"^  axes:(\[.*\]),$", cur, re.M).group(1))
+        key = deckio.apply_axes(new, s, axes, deckio.parse_quads(args.quads) if args.quads else None, base_page=cur)
         print(f"  axes: {' ; '.join(a['neg'] + ' | ' + a['pos'] for a in axes)} -> asset {key}")
     if src is deck:
         # A copy inside one deck gets its own figure page and poster: a figure is
@@ -961,7 +994,7 @@ def cmd_copy(args):
             return forked[k]
 
         for e in s["elements"]:
-            if e["type"] not in ("embed", "svg") or str(e.get("asset", "")).startswith(MATRIX_PAGE):
+            if e["type"] not in ("embed", "svg") or str(e.get("asset", "")).startswith(deckio.MATRIX_PAGE):
                 continue
             if e.get("asset"):
                 e["asset"] = fork(e["asset"])
@@ -973,11 +1006,10 @@ def cmd_copy(args):
 
 
 def cmd_axes(args):
-    from md_to_deck import apply_axes, parse_axes, parse_quads
     deck = open_target(args.target)
     new = copy.deepcopy(deck.doc)
     s = find(new, args.id)
-    key = apply_axes(new, s, parse_axes(args.axes), parse_quads(args.quads) if args.quads else None)
+    key = deckio.apply_axes(new, s, deckio.parse_axes(args.axes), deckio.parse_quads(args.quads) if args.quads else None)
     commit(deck, new, args)
     print(f"{args.id}: axes set -> asset {key}")
 
@@ -1097,16 +1129,19 @@ def cmd_claim(args):
     deck = open_target(args.target)
     f = _claims_file(deck)
     f.parent.mkdir(parents=True, exist_ok=True)
-    c = _claims(deck)
-    for sid in args.ids:
-        find(deck.doc, sid)
-        if args.release:
-            c.pop(sid, None)
-        elif c.get(sid) not in (None, args.agent) and not args.force:
-            raise SystemExit(f"{sid} already claimed by {c[sid]} (--force to take it)")
-        else:
-            c[sid] = args.agent
-    f.write_text(json.dumps(c, indent=1), encoding="utf-8")
+    with deck_lock(f):
+        c = _claims(deck)
+        for sid in args.ids:
+            find(deck.doc, sid)
+            if args.release:
+                c.pop(sid, None)
+            elif c.get(sid) not in (None, args.agent) and not args.force:
+                raise SystemExit(f"{sid} already claimed by {c[sid]} (--force to take it)")
+            else:
+                c[sid] = args.agent
+        tmp = f.parent / f".{f.name}.{os.getpid()}.{secrets.token_hex(4)}.tmp"
+        tmp.write_text(json.dumps(c, indent=1), encoding="utf-8")
+        deckio.atomic_replace(tmp, f)
     print(json.dumps(c))
 
 
@@ -1141,9 +1176,7 @@ def cmd_repair(args):
         if json.loads(DOC_RE.search(out).group(2)) != doc:
             raise SystemExit("repair failed validation; file untouched")
         _rotate_bak(path)
-        tmp = path.with_suffix(".tmp")
-        tmp.write_text(out, encoding="utf-8")
-        os.replace(tmp, path)
+        deckio.write_deck_atomic(path, out)
     print(f"{path.name}: doc block re-escaped ({len(doc.get('slides', []))} slides, content unchanged)")
 
 
@@ -1302,9 +1335,7 @@ def _rewrite(deck: FileDeck, mutate):
         if json.loads(DOC_RE.search(out).group(2)) != doc:
             raise SystemExit("rewrite failed validation; file untouched")
         _rotate_bak(deck.path)
-        tmp = deck.path.with_suffix(".tmp")
-        tmp.write_text(out, encoding="utf-8")
-        os.replace(tmp, deck.path)
+        deckio.write_deck_atomic(deck.path, text, doc)
     deck.doc = doc
     return result
 
@@ -1315,7 +1346,6 @@ def remint_codes(doc) -> dict[str, str]:
     bucket of the question it shows. A page asset that names an old code
     literally (a figure's fallback, a report reading another slide's bucket) is
     repointed to the new one."""
-    from md_to_deck import mint_poll_code
     used = {e.get("code", "") for s in doc["slides"] for e in s["elements"] if e["type"] == "poll"}
     mapping: dict[str, str] = {}
     for s in doc["slides"]:
@@ -1323,7 +1353,7 @@ def remint_codes(doc) -> dict[str, str]:
             if e["type"] == "poll":
                 old = e.get("code", "")
                 if old not in mapping:
-                    mapping[old] = mint_poll_code(used)
+                    mapping[old] = deckio.mint_poll_code(used)
                 e["code"] = mapping[old]
     swap = {o: n for o, n in mapping.items() if o}
     if swap:
@@ -1361,8 +1391,7 @@ def cmd_fork(args):
         if args.polls:
             mapping.update(remint_codes(doc))
             if (doc.get("poll") or {}).get("session"):
-                from md_to_deck import mint_poll_code
-                doc["poll"]["session"] = "s" + mint_poll_code(set(mapping.values()))
+                doc["poll"]["session"] = "s" + deckio.mint_poll_code(set(mapping.values()))
         return old
 
     old = _rewrite(deck, go)
@@ -1488,7 +1517,8 @@ def poll_clear(args):
     key, total, failed = _lecturer_key(), 0, []
     for _, s, e in polls:
         try:
-            r = _call("DELETE", f"{_service(deck.doc, e)}/api/poll?c={e['code']}", key, dry=args.dry_run)
+            qcode = urllib.parse.quote(str(e["code"]), safe="")
+            r = _call("DELETE", f"{_service(deck.doc, e)}/api/poll?c={qcode}", key, dry=args.dry_run)
         except ServiceError as err:
             failed.append(f"{s['id']} ({e['code']}): {err}")
             continue
@@ -1526,6 +1556,13 @@ def _result(e, answers) -> tuple[float | None, str]:
     return None, e.get("summary", "") if kind == "open" else ""
 
 
+def _safe_cell(v):
+    """Neutralize spreadsheet formula injection on string cells."""
+    if isinstance(v, str) and v and v[0] in ("=", "+", "-", "@", "\t", "\r"):
+        return "'" + v
+    return v
+
+
 def poll_export(args):
     deck = open_target(args.target)
     doc = deck.doc
@@ -1537,7 +1574,8 @@ def poll_export(args):
     loaded, failed, withheld = [], [], []
     for n, s, e in polls:
         try:
-            d = _call("GET", f"{_service(doc, e)}/api/poll?c={e['code']}", key, dry=args.dry_run)
+            qcode = urllib.parse.quote(str(e["code"]), safe="")
+            d = _call("GET", f"{_service(doc, e)}/api/poll?c={qcode}", key, dry=args.dry_run)
         except ServiceError as err:
             failed.append(f"{s['id']} ({e['code']}): {err}")
             continue
@@ -1563,8 +1601,9 @@ def poll_export(args):
             w.writerow(["slide", "slide_id", "code", "kind", "question", "#", "time"] + (["name"] if names else []) + ["answer"])
             for n, s, e, ans in loaded:
                 for i, a in enumerate(ans, 1):
-                    w.writerow([n, s["id"], e["code"], e.get("kind", "open"), e.get("question", ""), i, a.get("at", "")]
-                               + ([a.get("name", "")] if names else []) + [a.get("text", "")])
+                    row = [n, s["id"], e["code"], e.get("kind", "open"), e.get("question", ""), i, a.get("at", "")] \
+                          + ([a.get("name", "")] if names else []) + [a.get("text", "")]
+                    w.writerow([_safe_cell(c) for c in row])
     else:
         wb = openpyxl.Workbook()
         ov = wb.active
@@ -1572,15 +1611,16 @@ def poll_export(args):
         ov.append(["Slide", "Slide id", "Question", "Type", "Code", "Responses", "Average", "Result"])
         for q, (n, s, e, ans) in enumerate(loaded, 1):
             avg, res = _result(e, ans)
-            ov.append([n, s["id"], e.get("question", ""), e.get("kind", "open"), e["code"], len(ans), avg,
-                       "withheld (no lecturer key)" if e["code"] in withheld else res])
+            ov.append([_safe_cell(c) for c in [n, s["id"], e.get("question", ""), e.get("kind", "open"), e["code"], len(ans), avg,
+                       "withheld (no lecturer key)" if e["code"] in withheld else res]])
             sh = wb.create_sheet(re.sub(r"[\[\]:*?/\\]", "", f"Q{q} {s['id']}")[:31])
-            sh.append([f"Q{q} · {e.get('question', '')}"])
-            sh.append(["Join code", e["code"], "Responses", len(ans)])
+            sh.append([_safe_cell(f"Q{q} · {e.get('question', '')}")])
+            sh.append(["Join code", _safe_cell(e["code"]), "Responses", len(ans)])
             sh.append([])
             sh.append(["#", "Time"] + (["Name"] if names else []) + ["Answer"])
             for i, a in enumerate(ans, 1):
-                sh.append([i, a.get("at", "")] + ([a.get("name", "")] if names else []) + [a.get("text", "")])
+                row = [i, a.get("at", "")] + ([a.get("name", "")] if names else []) + [a.get("text", "")]
+                sh.append([_safe_cell(c) for c in row])
         wb.save(out)
     print(f"{out}: {len(loaded)} question(s), {sum(len(a) for *_, a in loaded)} answer(s)")
     for f in failed:

@@ -57,9 +57,12 @@ documented there, and reading the source costs an agent thousands of tokens.
 | `$PY` | Python 3.10+ (`python` on Windows, often `python3` elsewhere) |
 
 Check the dependencies once per session:
-`$PY -c "import PIL, websocket" || $PY -m pip install -q Pillow websocket-client`.
-Screenshots and figure checks need a Chrome or Chromium the tools can start
-headless; the pptx pipeline adds `python-pptx` ([conversion.md](conversion.md)).
+`$PY -c "import PIL, websocket, yaml" || $PY -m pip install -q Pillow websocket-client PyYAML`
+(`PyYAML` is required by `kb.py`). Screenshots and figure checks need a Chrome,
+Edge or Chromium the tools can start headless (install `playwright` + Chromium
+only if none is present or when rehearsing games); the pptx pipeline adds
+`python-pptx` ([conversion.md](conversion.md)) and `slide.py poll export` adds
+`openpyxl`.
 
 ## Configuration
 

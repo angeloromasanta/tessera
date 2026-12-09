@@ -47,7 +47,7 @@ def fix(html):
              '   never scale to 0, and fit again once the frame is laid out. */\n'
              'window.addEventListener("load", %s);\n'
              'if (window.ResizeObserver) new ResizeObserver(%s).observe(document.documentElement);\n'
-             'setInterval(%s, 1000);\n' % (name, name, name))
+             'var _fgT = setInterval(function () { if (window.innerWidth && window.innerHeight) { %s(); clearInterval(_fgT); } }, 1000);\n' % (name, name, name))
     call = re.compile(r'(?<![\w.])%s\(\);' % re.escape(name))
     hits = [c for c in call.finditer(out) if c.start() > m.end()]
     if not hits:
@@ -94,11 +94,14 @@ def main():
             new = fix(html) if a.fix else None
             if new:
                 with tempfile.TemporaryDirectory() as d:
-                    f = pathlib.Path(d) / (key + '.html')
+                    safe = re.sub(r'[^A-Za-z0-9_.-]+', '_', key) or 'page'
+                    f = pathlib.Path(d) / (safe + '.html')
                     f.write_text(new, encoding='utf-8', newline='')
                     r = subprocess.run([sys.executable, str(HERE / 'slide.py'), 'asset', a.deck, key, str(f)],
-                                       capture_output=True, text=True, encoding='utf-8')
-                print('%s: %s  %s' % (key, 'fixed' if r.returncode == 0 else 'UPLOAD FAILED', (r.stdout + r.stderr).strip().splitlines()[-1][:120]))
+                                       capture_output=True, text=True, encoding='utf-8', errors='replace')
+                lines = (r.stdout + r.stderr).strip().splitlines()
+                tail = lines[-1][:120] if lines else ''
+                print('%s: %s  %s' % (key, 'fixed' if r.returncode == 0 else 'UPLOAD FAILED', tail))
                 left += r.returncode != 0
             else:
                 print('%s: scales to the frame, no guard%s' % (key, ' (unknown shape: edit by hand)' if a.fix else ''))

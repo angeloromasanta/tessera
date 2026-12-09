@@ -52,10 +52,14 @@ import base64
 import copy
 import datetime
 import json
+import mimetypes
+import os
 import re
+import secrets
 import sys
 import time
 import urllib.error
+import urllib.parse
 import urllib.request
 import uuid
 from pathlib import Path
@@ -105,13 +109,24 @@ def deck_config(deck: Path) -> tuple[Path, dict]:
     return f, (json.loads(f.read_text(encoding="utf-8")) if f.is_file() else {})
 
 
+def _write_json_atomic(path: Path, data: dict) -> None:
+    path.parent.mkdir(parents=True, exist_ok=True)
+    tmp = path.parent / f".{path.name}.{os.getpid()}.{secrets.token_hex(4)}.tmp"
+    try:
+        tmp.write_text(json.dumps(data, indent=2, ensure_ascii=False) + "\n", encoding="utf-8")
+        deckio.atomic_replace(tmp, path)
+    except BaseException:
+        tmp.unlink(missing_ok=True)
+        raise
+
+
 def remember(deck: Path, mode: str, **fields) -> None:
     f, all_ = deck_config(deck)
     entry = all_.setdefault(deck.name, {}).setdefault(mode, {})
     if all(entry.get(k) == v for k, v in fields.items()):
         return
     entry.update(fields)
-    f.write_text(json.dumps(all_, indent=2, ensure_ascii=False) + "\n", encoding="utf-8")
+    _write_json_atomic(f, all_)
     print(f"  saved in {shown(f)}")
 
 
@@ -143,14 +158,11 @@ def read_deck(deck: Path) -> tuple[str, dict, bool]:
 
 
 def write_deck(shell_html: str, doc: dict, out: Path) -> int:
-    payload = deckio.encode(doc)
-    at = DOC_RE.search(shell_html)
-    html = shell_html[:at.start(2)] + payload + shell_html[at.end(2):]
+    html = deckio.splice(shell_html, doc)
     if json.loads(DOC_RE.search(html).group(2)) != doc:
         die("document failed its round trip; nothing written")
     html = inject_nav(html) if doc.get("readonly") else html
-    out.parent.mkdir(parents=True, exist_ok=True)
-    out.write_text(html, encoding="utf-8")
+    deckio.write_deck_atomic(out, html)
     return len(html.encode("utf-8"))
 
 
@@ -197,7 +209,8 @@ def reads_service(s: dict, assets: dict) -> bool:
 def fetch_answers(service: str, code: str, key: str) -> tuple[int, list[str] | None]:
     """(count, answer texts) for one bucket; texts is None when withheld."""
     # A user agent: Cloudflare refuses Python's default one (error 1010).
-    req = urllib.request.Request(f"{service.rstrip('/')}/api/poll?c={code}",
+    qcode = urllib.parse.quote(str(code), safe="")
+    req = urllib.request.Request(f"{service.rstrip('/')}/api/poll?c={qcode}",
                                  headers={"user-agent": config.USER_AGENT, **config.lecturer_headers(key)})
     try:
         with urllib.request.urlopen(req, timeout=30) as r:
@@ -287,9 +300,15 @@ def build_students(deck: Path, cfg: dict, args) -> tuple[Path, dict]:
     for k, rel in (cfg.get("swap") or {}).items():
         if k not in assets:
             die(f"swap: the deck has no asset {k}")
-        data = (root / rel).read_bytes()
-        assets[k] = ("data:image/png;base64," + base64.b64encode(data).decode()
-                     if rel.lower().endswith(".png") else data.decode("utf-8"))
+        p = root / rel
+        data = p.read_bytes()
+        mime = mimetypes.guess_type(p.name)[0] or ""
+        if p.suffix.lower() in (".html", ".htm"):
+            assets[k] = data.decode("utf-8")
+        elif mime.startswith(("image/", "font/", "audio/", "video/")) or mime == "application/octet-stream":
+            assets[k] = f"data:{mime};base64," + base64.b64encode(data).decode()
+        else:
+            assets[k] = data.decode("utf-8")
     # pages that run without the service (lab cards) learn they are in a frozen copy
     for k in {e.get("asset") for s in doc["slides"] for e in s["elements"] if e["type"] == "embed"}:
         t = page_text(assets.get(k))
@@ -299,12 +318,9 @@ def build_students(deck: Path, cfg: dict, args) -> tuple[Path, dict]:
         if s["id"] in (cfg.get("notes") or {}):
             s["notes"] = cfg["notes"][s["id"]]
 
-    # assets only the removed slides used
-    rest = json.dumps({k: v for k, v in doc.items() if k not in ("assets", "blobs")})
-    gone = json.dumps(removed)
-    for k in [k for k in assets if json.dumps(k) in gone and json.dumps(k) not in rest
-              and f'"asset:{k}"' not in rest]:
-        del assets[k]
+    # assets nothing in the remaining deck uses
+    for k in slide_tool.unused_assets(doc):
+        assets.pop(k, None)
 
     scrub = [(re.compile(p), r) for p, r in
              cfg.get("scrub", []) + [[p, ""] for p in getattr(args, "scrub", None) or []]]
@@ -316,15 +332,43 @@ def build_students(deck: Path, cfg: dict, args) -> tuple[Path, dict]:
             for p, r in scrub:
                 t = p.sub(r, t)
             return t
+
+        if isinstance(doc.get("title"), str):
+            doc["title"] = clean(doc["title"])
         for s in doc["slides"]:
+            if isinstance(s.get("name"), str):
+                s["name"] = clean(s["name"])
             s["notes"] = clean(s.get("notes", ""))
             for e in s["elements"]:
                 for f in ("html", "question", "summary"):
                     if isinstance(e.get(f), str):
                         e[f] = clean(e[f])
-        for k, v in assets.items():
-            if isinstance(v, str) and not v.startswith("data:"):
+                if isinstance(e.get("texts"), dict):
+                    e["texts"] = {tk: clean(tv) if isinstance(tv, str) else tv for tk, tv in e["texts"].items()}
+                if isinstance(e.get("options"), list):
+                    e["options"] = [clean(o) if isinstance(o, str) else o for o in e["options"]]
+                if isinstance(e.get("questions"), list):
+                    for q in e["questions"]:
+                        if isinstance(q, dict):
+                            if isinstance(q.get("q"), str):
+                                q["q"] = clean(q["q"])
+                            if isinstance(q.get("options"), list):
+                                q["options"] = [clean(o) if isinstance(o, str) else o for o in q["options"]]
+        for k, v in list(assets.items()):
+            if not isinstance(v, str):
+                continue
+            if not v.startswith("data:"):
                 assets[k] = clean(v)
+            elif v.startswith("data:text/html"):
+                head, _, body = v.partition(",")
+                if ";base64" in head:
+                    try:
+                        decoded = base64.b64decode(body).decode("utf-8", "replace")
+                        assets[k] = head + "," + base64.b64encode(clean(decoded).encode("utf-8")).decode()
+                    except ValueError:
+                        pass
+                else:
+                    assets[k] = head + "," + urllib.parse.quote(clean(urllib.parse.unquote(body)), safe="")
     if names_re:
         names = re.compile(names_re, re.I)
         rest = {k: v for k, v in doc.items() if k not in ("assets", "blobs")}
@@ -397,8 +441,13 @@ def cmd_teach(args) -> None:
         for k in drop:
             new["assets"].pop(k, None)
         slide_tool.commit(target, new, argparse.Namespace(agent="publish", dry_run=False), structure=True)
-        if live:
-            time.sleep(2)                     # the editor writes the file through
+        if live and getattr(target, "live", False):
+            deadline = time.time() + 15.0
+            while time.time() < deadline:
+                target.refresh()
+                if not target.dirty:
+                    break
+                time.sleep(0.5)
         html, doc, live = read_deck(deck)
     elif drop:
         print(f"  note: {len(drop)} unused asset(s) would be cleaned on upload")
@@ -440,7 +489,7 @@ def cmd_live(args) -> None:
     f, settings = preview_settings()
     decks = settings.setdefault("decks", {})
     path = deck.as_posix()
-    mine = [s for s, p in decks.items() if Path(p).resolve() == deck]
+    mine = [s for s, p in decks.items() if config.resolve_deck_entry(p) == deck]
     if args.stop:
         if not mine:
             print("not being previewed")
@@ -451,7 +500,7 @@ def cmd_live(args) -> None:
         name = args.slug or cfg.get("slug") or (mine[0] if mine else slug(deck.stem))
         if not re.match(r"^[a-z0-9][a-z0-9-]{1,40}$", name):
             die(f"'{name}' is not a usable slug (a-z, 0-9, hyphens)")
-        if name in decks and Path(decks[name]).resolve() != deck:
+        if name in decks and config.resolve_deck_entry(decks[name]) != deck:
             die(f"slug '{name}' already previews {decks[name]}; pass --slug")
         for s in mine:
             if s != name:
@@ -462,7 +511,7 @@ def cmd_live(args) -> None:
                                    else f"preview {deck.name} at {preview_base()}/{name}"))
         return
     # Read on every request by live/serve.py: nothing to register anywhere else.
-    f.write_text(json.dumps(settings, indent=2) + "\n", encoding="utf-8")
+    _write_json_atomic(f, settings)
     if args.stop:
         print(f"stopped previewing {deck.name} (was: {', '.join(mine)})")
         return
@@ -500,7 +549,7 @@ def cmd_status(args) -> None:
         decks = preview_settings()[1].get("decks", {})
     except SystemExit:
         decks = {}
-    mine = [s for s, p in decks.items() if Path(p).resolve() == deck]
+    mine = [s for s, p in decks.items() if config.resolve_deck_entry(p) == deck]
     print(f"{'live':9}", ", ".join(f"{preview_base()}/{s}" for s in mine) if mine else "not previewed")
 
 

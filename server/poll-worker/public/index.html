@@ -750,8 +750,9 @@ function loadActivity(active) {
       };
       // A page written before the rename reads the same object under its old name.
       const alias = LEGACY.activityGlobal ? 'window.' + LEGACY.activityGlobal + '=window.TESSERA_ACTIVITY;' : '';
+      const hostJson = JSON.stringify(host).replace(/</g, '\\u003c').replace(/\u2028/g, '\\u2028').replace(/\u2029/g, '\\u2029');
       const init = (names ? '<script>' + names + '<' + '/script>' : '')
-        + '<script>window.TESSERA_ACTIVITY=' + JSON.stringify(host) + ';' + alias + '<' + '/script>'
+        + '<script>window.TESSERA_ACTIVITY=' + hostJson + ';' + alias + '<' + '/script>'
         + (shim ? '<script>' + shim + '<' + '/script>' : '')
         + (game ? '<script>' + game + '<' + '/script>' : '');
       el.activityFrame.srcdoc = init + html;

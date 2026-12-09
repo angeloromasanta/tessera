@@ -142,8 +142,10 @@ send.onclick = async () => {
 
 // follow the screen: step 1 = the spread is shown, guesses are closed; 0 = open again
 function lock(on) { closed = on; for (const s of S) s.sl.disabled = s.minus.disabled = s.plus.disabled = on; }
+let following = false;
 async function follow() {
-  if (!CTRL) return;
+  if (!CTRL || following || document.visibilityState !== 'visible') return;
+  following = true;
   try {
     const r = await fetch('/api/poll?c=' + encodeURIComponent(CTRL), { cache: 'no-store' });
     const d = await r.json();
@@ -157,7 +159,9 @@ async function follow() {
     }
     show();
   } catch (e) { /* stay open */ }
+  finally { following = false; }
 }
 say(IDLE); show(); follow(); setInterval(follow, 3000);
+document.addEventListener('visibilitychange', () => { if (document.visibilityState === 'visible') follow(); });
 </script>
 </body></html>

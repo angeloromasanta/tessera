@@ -242,11 +242,12 @@ function renderCartesian(svg: SVGSVGElement, d: Digest, sweep: number, view: Vie
   }
   let sMinX = Infinity, sMaxX = -Infinity
   for (const s of scatters) {
+    const ax = axisOf(s)
     for (const p of s.data ?? []) {
       const [px, py] = Array.isArray(p) ? p : [0, 0]
       if (px < sMinX) sMinX = px
       if (px > sMaxX) sMaxX = px
-      perAxis[0].push(py)
+      perAxis[ax].push(py)
     }
   }
   const r0 = axisRange(perAxis[0], d.yAxes[0])
@@ -282,19 +283,20 @@ function renderCartesian(svg: SVGSVGElement, d: Digest, sweep: number, view: Vie
     const span = xt[xt.length - 1] - xt[0]
     const vx0 = xt[0] + span * view.start
     const vx1 = xt[0] + span * view.end
-    const xOf = (v: number) => G.x + ((v - vx0) / (vx1 - vx0)) * G.w
+    const xOf = (v: number) => G.x + ((v - vx0) / (vx1 - vx0 || 1)) * G.w
     for (const tv of xt) {
       if (tv < vx0 || tv > vx1) continue
       svg.appendChild(text(xOf(tv), G.y + G.h + 18, fmt(tv), d.axisLabel, d.font, 12))
     }
     scatters.forEach((s, si) => {
+      const ax = axisOf(s)
       const color = typeof s?.itemStyle?.color === 'string' ? s.itemStyle.color : d.colors[si % d.colors.length]
       const r = num(s.symbolSize, 10) / 2
       for (const p of s.data ?? []) {
         const [px, py] = Array.isArray(p) ? p : [0, 0]
         const cx = xOf(px)
         if (cx < G.x - r || cx > G.x + G.w + r) continue
-        const c = elNS('circle', { cx, cy: yOf(py), r: r * sweep, fill: color, opacity: 0.85 })
+        const c = elNS('circle', { cx, cy: yOf(py, ax), r: r * sweep, fill: color, opacity: 0.85 })
         ;(c as any).__tip = { title: '', rows: [{ name: `${fmt(px)}, ${fmt(py)}`, color }] }
         svg.appendChild(c)
       }
@@ -445,11 +447,18 @@ function arcPath(
   cx: number, cy: number, ri: number, ro: number, a0: number, a1: number,
   fill: string, border: string | undefined, bw: number, tip: unknown,
 ): SVGPathElement {
-  const large = a1 - a0 > Math.PI ? 1 : 0
   const p = (r: number, a: number) => `${cx + Math.cos(a) * r} ${cy + Math.sin(a) * r}`
-  const dstr =
-    `M ${p(ro, a0)} A ${ro} ${ro} 0 ${large} 1 ${p(ro, a1)} ` +
-    (ri > 0 ? `L ${p(ri, a1)} A ${ri} ${ri} 0 ${large} 0 ${p(ri, a0)} Z` : `L ${cx} ${cy} Z`)
+  let dstr: string
+  if (a1 - a0 >= Math.PI * 2 - 1e-4) {
+    const mid = a0 + Math.PI
+    dstr = `M ${p(ro, a0)} A ${ro} ${ro} 0 1 1 ${p(ro, mid)} A ${ro} ${ro} 0 1 1 ${p(ro, a0)} Z`
+    if (ri > 0) dstr += ` M ${p(ri, a0)} A ${ri} ${ri} 0 1 0 ${p(ri, mid)} A ${ri} ${ri} 0 1 0 ${p(ri, a0)} Z`
+  } else {
+    const large = a1 - a0 > Math.PI ? 1 : 0
+    dstr =
+      `M ${p(ro, a0)} A ${ro} ${ro} 0 ${large} 1 ${p(ro, a1)} ` +
+      (ri > 0 ? `L ${p(ri, a1)} A ${ri} ${ri} 0 ${large} 0 ${p(ri, a0)} Z` : `L ${cx} ${cy} Z`)
+  }
   const path = elNS('path', { d: dstr, fill })
   if (border && bw) { path.setAttribute('stroke', border); path.setAttribute('stroke-width', String(bw)) }
   ;(path as any).__tip = tip
@@ -506,6 +515,7 @@ export function mountChart(el: ChartLike, host: HTMLElement, fromOption?: Record
   const option = el.option as Opt
   const view: View = { start: 0, end: 1 }
   let disposed = false
+  const ac = new AbortController()
   const clock = { t: 0 } // tween target — killed via killTweensOf(clock)
 
   const draw = (opt: Opt, sweep = 1) => {
@@ -556,12 +566,27 @@ export function mountChart(el: ChartLike, host: HTMLElement, fromOption?: Record
     // tip must live inside it (fixed coords stay viewport-correct)
     const tipHost = document.fullscreenElement ?? document.body
     if (tipEl.parentElement !== tipHost) tipHost.appendChild(tipEl)
-    tipEl.innerHTML =
-      (title ? `<b>${escapeHtml(title)}</b><br>` : '') +
-      rows.map((r) =>
-        `<span style="display:inline-block;width:8px;height:8px;border-radius:2px;background:${r.color};margin-right:5px"></span>` +
-        `${escapeHtml(r.name)}${r.value !== undefined ? `: <b>${escapeHtml(r.value)}</b>` : ''}`,
-      ).join('<br>')
+    tipEl.textContent = ''
+    if (title) {
+      const b = document.createElement('b')
+      b.textContent = title
+      tipEl.appendChild(b)
+      tipEl.appendChild(document.createElement('br'))
+    }
+    rows.forEach((r, idx) => {
+      if (idx > 0) tipEl.appendChild(document.createElement('br'))
+      const sw = document.createElement('span')
+      sw.style.cssText = 'display:inline-block;width:8px;height:8px;border-radius:2px;margin-right:5px'
+      sw.style.backgroundColor = r.color
+      tipEl.appendChild(sw)
+      tipEl.appendChild(document.createTextNode(r.name))
+      if (r.value !== undefined) {
+        tipEl.appendChild(document.createTextNode(': '))
+        const vb = document.createElement('b')
+        vb.textContent = r.value
+        tipEl.appendChild(vb)
+      }
+    })
     tipEl.style.display = 'block'
     // clamp within the viewport; flip below the cursor near the top edge
     const tw = tipEl.offsetWidth
@@ -577,8 +602,9 @@ export function mountChart(el: ChartLike, host: HTMLElement, fromOption?: Record
   if (digestNow().zoomable && !digestNow().isPie) {
     host.addEventListener('wheel', (ev) => {
       ev.preventDefault()
-      const span = view.end - view.start
       const rect = host.getBoundingClientRect()
+      if (!rect.width) return
+      const span = view.end - view.start
       const fx = Math.min(1, Math.max(0, (ev.clientX - rect.left) / rect.width))
       const factor = ev.deltaY > 0 ? 1.18 : 1 / 1.18
       const newSpan = Math.min(1, Math.max(0.1, span * factor))
@@ -587,12 +613,13 @@ export function mountChart(el: ChartLike, host: HTMLElement, fromOption?: Record
       view.end = Math.min(1, view.start + newSpan)
       view.start = Math.max(0, view.end - newSpan)
       draw(option)
-    }, { passive: false })
+    }, { passive: false, signal: ac.signal })
     let panFrom: { x: number; s: number; e: number } | null = null
-    host.addEventListener('mousedown', (ev) => { panFrom = { x: ev.clientX, s: view.start, e: view.end } })
+    host.addEventListener('mousedown', (ev) => { panFrom = { x: ev.clientX, s: view.start, e: view.end } }, { signal: ac.signal })
     window.addEventListener('mousemove', (ev) => {
       if (!panFrom || disposed) return
       const rect = host.getBoundingClientRect()
+      if (!rect.width) return
       const dx = (ev.clientX - panFrom.x) / rect.width
       const span = panFrom.e - panFrom.s
       let s = panFrom.s - dx * span
@@ -600,8 +627,8 @@ export function mountChart(el: ChartLike, host: HTMLElement, fromOption?: Record
       view.start = s
       view.end = s + span
       draw(option)
-    })
-    window.addEventListener('mouseup', () => { panFrom = null })
+    }, { signal: ac.signal })
+    window.addEventListener('mouseup', () => { panFrom = null }, { signal: ac.signal })
   }
 
   // entrance / transition
@@ -635,6 +662,7 @@ export function mountChart(el: ChartLike, host: HTMLElement, fromOption?: Record
 
   return () => {
     disposed = true
+    ac.abort()
     anim.killTweensOf(clock)
     tipEl.remove()
     delete (host as HTMLElement & { __tesseraChart?: unknown }).__tesseraChart
@@ -642,5 +670,5 @@ export function mountChart(el: ChartLike, host: HTMLElement, fromOption?: Record
   }
 }
 
-const escapeHtml = (s: string): string =>
-  s.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;')
+export const escapeHtml = (s: string): string =>
+  s.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;').replace(/'/g, '&#39;')

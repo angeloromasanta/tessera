@@ -41,6 +41,7 @@ only uses slide.py). --build-only writes the pages and poster and never calls
 slide.py.
 """
 import argparse
+import html as htmllib
 import json
 import pathlib
 import random
@@ -140,7 +141,19 @@ def title_style(deck):
             "fontWeight": el.get("fontWeight", 400), "color": el.get("color") or theme.get("accent") or deckio.ink(doc)}
 
 
-def arm(deck, sid, lab, fresh):
+def _ls_ids(out: str) -> set[str]:
+    return {parts[1] for ln in out.splitlines()[1:] if len(parts := ln.split()) >= 2}
+
+
+def _existing_codes(deck: pathlib.Path | None) -> set[str]:
+    if not deck or not deck.is_file():
+        return set()
+    doc = deckio.load(deck)
+    return {e["code"] for s in doc.get("slides", []) for e in s.get("elements", [])
+            if e.get("type") == "poll" and e.get("code")}
+
+
+def arm(deck, sid, lab, fresh, used_codes: set[str]):
     """Put the hidden poll and the lab embed on slide sid; keep its other elements, title and bucket."""
     run(TOOLS / "slide.py", "pull", deck, sid)
     work = deck.parent / "build" / "work" / f"{sid}.json"
@@ -149,7 +162,7 @@ def arm(deck, sid, lab, fresh):
     old = next((e for e in els if e.get("type") == "poll"), None)
     if old and not str(old.get("question", "")).startswith(QUESTION):
         sys.exit(f"{sid} already has a poll that is not a lab check-in ({old.get('id')}); not touching it")
-    code = old["code"] if old else "".join(random.choice(ALPHABET) for _ in range(6))
+    code = old["code"] if old else deckio.mint_poll_code(used_codes)
     poll = {**poll_el(lab, code, deckio.ink(deck)), "id": old["id"] if old else POLL_ID}
     emb = next((e for e in els if e.get("type") == "embed"), None)
     new_emb = {**(emb or {}), **embed_el(lab)}
@@ -160,7 +173,7 @@ def arm(deck, sid, lab, fresh):
     if fresh:
         ts = title_style(deck)
         rest.append({"id": "co-title", "type": "text", "x": 56, "y": 88, "w": 1168, "h": 56, "rotation": 0,
-                     "opacity": 1, "html": f"{lab['heading']}: {lab['title']}", "fontSize": 40,
+                     "opacity": 1, "html": htmllib.escape(f"{lab['heading']}: {lab['title']}", quote=False), "fontSize": 40,
                      "fontFamily": ts["fontFamily"], "fontWeight": ts["fontWeight"], "color": ts["color"], "align": "left",
                      "valign": "top", "lineHeight": 1.2})
     slide["elements"] = [poll, new_emb] + rest
@@ -170,8 +183,8 @@ def arm(deck, sid, lab, fresh):
     elif "Room check and AI helper" not in notes:
         slide["notes"] = notes.rstrip() + "\n• " + NOTE if notes.strip() else NOTE
     else:
-        for old in OLD_NOTES:
-            notes = notes.replace(old, NOTE)
+        for prev_note in OLD_NOTES:
+            notes = notes.replace(prev_note, NOTE)
         slide["notes"] = notes
     work.write_text(json.dumps(slide, ensure_ascii=False, indent=1), encoding="utf-8", newline="\n")
     run(TOOLS / "slide.py", "push", deck, sid)
@@ -192,7 +205,8 @@ def main():
         (build / sub).mkdir(parents=True, exist_ok=True)
     labs = json.loads(lfile.read_text(encoding="utf-8"))
     deck = pathlib.Path(a.deck).resolve() if a.deck else None
-    have = run(TOOLS / "slide.py", "ls", deck) if deck and not a.build_only else ""
+    have_ids = _ls_ids(run(TOOLS / "slide.py", "ls", deck)) if deck and not a.build_only else set()
+    used_codes = _existing_codes(deck)
     for lab in labs:
         if a.ids and lab["id"] not in a.ids:
             continue
@@ -209,16 +223,21 @@ def main():
         if not deck and not a.build_only:
             print("wrote", fig.name, phone.name)
             continue
+        baked = build / f"fig-lab-{lid}.html"
+        font_src = deck or (config.template() if config.template().is_file() else None)
+        if font_src and "url(MANROPE)" in fig.read_text(encoding="utf-8"):
+            run(TOOLS / "embed_font.py", fig, "--deck", font_src, "-o", baked)
+        page_out = baked if baked.exists() else fig
         poster = build / "posters" / f"lab-{lid}.png"
-        run(TOOLS / "shoot.py", fig, "--page", "--size", "1280x500", "--settle", "1.5", "--out", poster)
+        run(TOOLS / "shoot.py", page_out, "--page", "--size", "1280x500", "--settle", "1.5", "--out", poster)
         if a.build_only:
-            print("built", fig.name, phone.name, poster.name)
+            print("built", page_out.name, phone.name, poster.name)
             continue
-        run(TOOLS / "slide.py", "asset", deck, f"page-lab-{lid}", fig)
+        run(TOOLS / "slide.py", "asset", deck, f"page-lab-{lid}", page_out)
         run(TOOLS / "slide.py", "asset", deck, f"img-lab-{lid}", poster)
         run(TOOLS / "slide.py", "asset", deck, f"activity-lab-{lid}", phone)
         sid = lab.get("slide") or f"lab-{lid}"
-        fresh = not re.search(rf"(?<![\w-]){re.escape(sid)}(?![\w-])", have)
+        fresh = sid not in have_ids
         if fresh:
             lid_ = deckio.layout_id(deckio.load(deck), "content")
             if not lid_:
@@ -228,6 +247,7 @@ def main():
             if lab.get("after"):
                 args += ["--after", lab["after"]]
             run(*args)
+            have_ids.add(sid)
             # keep only the page furniture of the layout
             run(TOOLS / "slide.py", "pull", deck, sid)
             work = deck.parent / "build" / "work" / f"{sid}.json"
@@ -236,7 +256,7 @@ def main():
             s["transition"] = "morph"
             work.write_text(json.dumps(s, ensure_ascii=False, indent=1), encoding="utf-8", newline="\n")
             run(TOOLS / "slide.py", "push", deck, sid)
-        code, kept = arm(deck, sid, lab, fresh)
+        code, kept = arm(deck, sid, lab, fresh, used_codes)
         print(("created" if fresh else "armed"), sid, "bucket", code, "(kept)" if kept else "(new)")
 
 

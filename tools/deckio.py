@@ -12,7 +12,11 @@ appear inside it and the block stays extractable with one regex.
 from __future__ import annotations
 
 import json
+import os
+import random
 import re
+import secrets
+import time
 from pathlib import Path
 
 import legacy
@@ -133,6 +137,53 @@ def splice(text: str, doc) -> str:
     return text[:m.start(2)] + encode(doc) + text[m.end(2):]
 
 
+def atomic_replace(tmp: Path, dst: Path) -> None:
+    """Atomically replace dst with tmp, retrying transient Windows PermissionError
+    and cleaning up tmp if replacement ultimately fails."""
+    tmp, dst = Path(tmp), Path(dst)
+    try:
+        for attempt in range(8):
+            try:
+                os.replace(tmp, dst)
+                return
+            except PermissionError:
+                if attempt == 7:
+                    raise
+                time.sleep(0.05 * (2 ** min(attempt, 4)))
+    except BaseException:
+        tmp.unlink(missing_ok=True)
+        raise
+
+
+def write_deck_atomic(path: Path, html: str, doc: dict | None = None) -> Path:
+    """Validate a deck HTML/doc (JSON + old-shell embed guard) and atomically write it."""
+    path = Path(path)
+    out = splice(html, doc) if doc is not None else html
+    m = DOC_RE.search(out)
+    if not m:
+        raise SystemExit(f"{path}: no #{DOC_ID} block")
+    body = m.group(2)
+    if "<" in body:
+        raise SystemExit(f"{path}: refused to write unescaped '<' in #{DOC_ID}")
+    try:
+        parsed = json.loads(body)
+    except json.JSONDecodeError as e:
+        raise SystemExit(f"{path}: invalid #{DOC_ID} JSON: {e}") from None
+    if doc is None and is_old_shell_tag(m.group(1)):
+        bad = old_shell_pages(parsed)
+        if bad:
+            raise SystemExit(old_shell_message(str(path), bad))
+    path.parent.mkdir(parents=True, exist_ok=True)
+    tmp = path.parent / f".{path.name}.{os.getpid()}.{secrets.token_hex(4)}.tmp"
+    try:
+        tmp.write_text(out, encoding="utf-8")
+        atomic_replace(tmp, path)
+    except BaseException:
+        tmp.unlink(missing_ok=True)
+        raise
+    return path
+
+
 def unescaped(text: str):
     """(doc, start, end) when the block's JSON is whole but carries a raw '<'
     (DOC_RE stops at the first '</script>' inside a string), else None."""
@@ -246,10 +297,11 @@ def theme_map(doc) -> dict:
     P = palette()
     theme = (doc or {}).get("theme") or {}
     ship = {k: v.upper() for k, v in P.HEX.items()}
+    extra = {"violet": P.CHART[2], "magenta": P.CHART[4]}
     accent, ink = _norm(theme.get("accent")), _norm(theme.get("color"))
     tokens = {}
     if isinstance(theme.get("tokens"), dict):
-        tokens = {k: _norm(v) for k, v in theme["tokens"].items() if k in ship and _norm(v)}
+        tokens = {k: _norm(v) for k, v in theme["tokens"].items() if (k in ship or k in extra) and _norm(v)}
     if not tokens and accent and ink and not (accent == ship["accent"] and ink == ship["ink"]):
         if accent in P.RETOKEN:                                   # the older family, whole
             m = {}
@@ -269,7 +321,6 @@ def theme_map(doc) -> dict:
                     tokens[name + "-text"] = _mix(c, "#000000", .3)
                     tokens[name + "-tint"] = _mix(c, white, .88)
     m = {}
-    extra = {"violet": P.CHART[2], "magenta": P.CHART[4]}
     for name, target in tokens.items():
         src = (ship.get(name) if name not in extra else extra[name]).upper()
         if target != src:
@@ -311,3 +362,75 @@ def ink(doc_or_path=None) -> str:
         doc_or_path = config.template()
     doc = doc_or_path if isinstance(doc_or_path, dict) else load(doc_or_path)
     return theme_tokens(doc)["ink"]
+
+
+# ─────────────────────────────────────────────────────── poll & hive-matrix helpers
+
+CODE_ALPHABET = "abcdefghjkmnpqrtuvwxy346789"
+MATRIX_SLIDE = "poll-matrix"
+MATRIX_PAGE = "page-hive-matrix"
+MATRIX_ASSETS = (MATRIX_PAGE, "img-hive-matrix-poster")
+
+
+def mint_poll_code(used: set[str]) -> str:
+    """A fresh 6-char answer bucket code, unique within `used`."""
+    rng = random.SystemRandom()
+    while True:
+        code = "".join(rng.choice(CODE_ALPHABET) for _ in range(6))
+        if code not in used:
+            used.add(code)
+            return code
+
+
+def parse_axes(spec) -> list[dict]:
+    """`A | B ; C | D` (or a list of `A | B` strings) -> [{neg, pos, negDef, posDef}]."""
+    parts = spec if isinstance(spec, (list, tuple)) else str(spec).split(";")
+    axes = []
+    for part in parts:
+        if not str(part).strip():
+            continue
+        poles = [x.strip() for x in str(part).split("|")]
+        if len(poles) != 2 or not all(poles):
+            raise SystemExit(f"axes: '{part}' — expected 'Left | Right' (low pole | high pole)")
+        (neg, nd), (pos, pd) = [(x.split("=", 1) + [""])[:2] for x in poles]
+        axes.append({"neg": neg.strip()[:40], "pos": pos.strip()[:40],
+                     "negDef": nd.strip()[:200], "posDef": pd.strip()[:200]})
+    if not 1 <= len(axes) <= 2:
+        raise SystemExit("axes: one or two axes (`A | B` or `A | B ; C | D`)")
+    return axes
+
+
+def parse_quads(spec) -> list[str]:
+    q = [x.strip() for x in (spec if isinstance(spec, (list, tuple)) else str(spec).split("|")) if str(x).strip()]
+    if q and len(q) != 4:
+        raise SystemExit("quads: four names, top-left | top-right | bottom-left | bottom-right")
+    return q
+
+
+def matrix_page(page: str, axes: list[dict], quads: list[str] | None = None) -> str:
+    """Write this slide's axes (and quadrant names) into a hive-matrix page's CONFIG."""
+    enc = lambda o: json.dumps(o, ensure_ascii=False, separators=(",", ":")).replace("<", LT)
+    page, n1 = re.subn(r"^  axes:\[.*\],$", lambda m: f"  axes:{enc(axes)},", page, count=1, flags=re.M)
+    page, n2 = re.subn(r"^  quads:\[.*\],$", lambda m: f"  quads:{enc(quads or [])},", page, count=1, flags=re.M)
+    if (n1, n2) != (1, 1):
+        raise SystemExit("hive-matrix page: CONFIG `axes:` / `quads:` lines not found")
+    return page
+
+
+def apply_axes(doc: dict, slide: dict, axes: list[dict], quads: list[str] | None = None,
+               base_page: str | None = None) -> str:
+    """Give a hive-matrix slide its own page, `page-hive-matrix-<poll code>`, with
+    these axes. Returns the asset key."""
+    em = next((e for e in slide["elements"] if e["type"] == "embed"
+               and str(e.get("asset", "")).startswith(MATRIX_PAGE)), None)
+    poll = next((e for e in slide["elements"] if e["type"] == "poll"), None)
+    if not em or not poll:
+        raise SystemExit(f"{slide['id']}: not a hive-matrix slide (no {MATRIX_PAGE}* embed + poll)")
+    assets = doc.setdefault("assets", {})
+    base = base_page or assets.get(em["asset"]) or assets.get(MATRIX_PAGE)
+    if not base:
+        raise SystemExit(f"{slide['id']}: the deck has no {MATRIX_PAGE} page to start from")
+    key = f"{MATRIX_PAGE}-{poll['code']}"
+    assets[key] = matrix_page(base, axes, quads)
+    em["asset"] = key
+    return key

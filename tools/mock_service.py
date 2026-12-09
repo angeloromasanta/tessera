@@ -330,7 +330,7 @@ class MockService:
         return 200, {"ok": True, "active": active}
 
     def r_qr(self, method, q, h, b):
-        fg = re.sub(r"[^0-9A-Fa-f]", "", q.get("fg", "131D41"))[:6] or "131D41"
+        fg = re.sub(r"[^0-9A-Fa-f]", "", q.get("fg", "0D2A2F"))[:6] or "0D2A2F"
         return 200, ("image/svg+xml", QR_SVG.format(fg=fg))
 
     def r_lecturer(self, method, q, h, b):

@@ -11,10 +11,10 @@
 // show a presenter mid-talk — never a raw stack.
 
 import type { TesseraDoc, PollElement, SlideElement } from './model'
-import { lecturerKey, pollConfigured, pollHost, quizScoreOf, quizStats, ratingScale, ratingStats, setLecturerKey, tallyChoices } from './model'
+import { injectHtmlPreamble, lecturerKey, pollConfigured, pollHost, quizScoreOf, quizStats, ratingScale, ratingStats, setLecturerKey, tallyChoices } from './model'
 import { buildXlsx, downloadXlsx, type Sheet } from './xlsx'
 import { t } from './i18n'
-import { isOldWire, lecturerHeaderFor, markOldWire, LEGACY_NAMES_JS } from './legacy'
+import { isOldWire, LEGACY_LECTURER_HEADER, lecturerHeaderFor, markOldWire, LEGACY_NAMES_JS } from './legacy'
 
 export interface PollAnswer {
   text: string
@@ -69,14 +69,20 @@ async function readError(r: Response): Promise<string> {
  *  for that service (legacy.ts). */
 async function presenterFetch(url: string, init: RequestInit & { headers?: Record<string, string> } = {}): Promise<Response> {
   const key = lecturerKey()
-  const go = () => fetch(url, key ? { ...init, headers: { ...init.headers, [lecturerHeaderFor(url)]: key } } : init)
-  if (!key || isOldWire(url)) return go()
+  const send = (headerName: string) =>
+    fetch(url, key ? { ...init, headers: { ...init.headers, [headerName]: key } } : init)
+  if (!key || isOldWire(url)) return send(lecturerHeaderFor(url))
   try {
-    return await go()
+    return await send(lecturerHeaderFor(url))
   } catch (e) {
     if ((e as Error)?.name === 'AbortError') throw e
-    markOldWire(url)
-    try { return await go() } catch { throw e }
+    try {
+      const r = await send(LEGACY_LECTURER_HEADER)
+      markOldWire(url)
+      return r
+    } catch {
+      throw e
+    }
   }
 }
 
@@ -459,7 +465,7 @@ export function activityPageWithTexts(doc: Pick<TesseraDoc, 'slides'>, el: PollE
   const init = `<script>${LEGACY_NAMES_JS}<\/script>` +
     `<script>(function(){var E=window.TESSERA_EMBED=Object.assign(window.TESSERA_EMBED||{},{texts:${json}});` +
     `if(typeof E.text!=='function')E.text=function(k,d){return Object.prototype.hasOwnProperty.call(E.texts,k)?E.texts[k]:d};})()<\/script>`
-  const out = init + html
+  const out = injectHtmlPreamble(html, init)
   return out.length > MAX_ACTIVITY_HTML_CHARS ? html : out
 }
 
@@ -617,7 +623,13 @@ export async function exportPollsXlsx(
   doc: TesseraDoc,
   opts: { onlyCode?: string } = {},
 ): Promise<{ questions: number; answers: number; failed: string[]; withheld: string[] }> {
-  const polls = pollsOf(doc).filter((p) => !opts.onlyCode || p.el.code === opts.onlyCode)
+  const seen = new Set<string>()
+  const polls = pollsOf(doc).filter((p) => {
+    if (opts.onlyCode && p.el.code !== opts.onlyCode) return false
+    if (!p.el.code || seen.has(p.el.code)) return false
+    seen.add(p.el.code)
+    return true
+  })
   if (!polls.length) throw new Error(t('This deck has no audience questions.'))
 
   const failed: string[] = []

@@ -151,6 +151,17 @@ try {
   assert.equal((await read(C, A)).me.moves.vote, undefined, 'me.moves holds only the moves this pid made')
   assert.equal((await read(C, B)).me.moves.vote.slot, 'team:acme')
 
+  // --- H2: slot == another player's pid must NOT collide with their unslotted move ---
+  assert.equal((await move(C, A, 'secret', 'a-own')).status, 200)
+  assert.equal((await move(C, B, 'secret', 'b-slot', { slot: pa })).status, 200)
+  assert.equal((await read(C, A)).me.moves.secret.data, 'a-own', 'slot named after pid must not overwrite unslotted move')
+  // multi-slot moves by the same player sharing key k must not clobber each other
+  assert.equal((await move(C, A, 'multi', 'one', { slot: 's1' })).status, 200)
+  assert.equal((await move(C, A, 'multi', 'two', { slot: 's2' })).status, 200)
+  const meMulti = (await read(C, A)).me.moves
+  assert.equal(meMulti['s1/multi'].data, 'one')
+  assert.equal(meMulti['s2/multi'].data, 'two')
+
   // --- accept: the server's rules for which moves count -----------------------------
   const CA = code('d')
   const P = token(), Q = token()
@@ -212,7 +223,11 @@ try {
   assert.equal(d.count, 1)
   assert.equal((await read(CA, Q)).me.kicked, true)
   assert.equal((await op(CA, 'key', { op: 'kick', pid: 'aaaaaaaaaaaa' })).status, 404)
-  assert.equal((await join(CA, Q)).status, 200, 'join clears kicked')
+  // Kicked player cannot rejoin while accept.join === false
+  await setState(CA, { accept: { join: false } })
+  assert.equal((await join(CA, Q)).status, 403, 'kicked player blocked when join is closed')
+  await setState(CA, { accept: null })
+  assert.equal((await join(CA, Q)).status, 200, 'join clears kicked once open')
   assert.equal((await read(CA)).count, 2)
 
   // --- reset --------------------------------------------------------------------------------

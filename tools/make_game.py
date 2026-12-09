@@ -72,7 +72,7 @@ def run(*args):
 
 
 def js(obj) -> str:
-    return json.dumps(obj, ensure_ascii=False, separators=(",", ":")).replace("</", "<\\/")
+    return json.dumps(obj, ensure_ascii=False, separators=(",", ":")).replace("<", "\\u003c")
 
 
 def fill(src: str, cfg: dict | None, what: str) -> str:
@@ -86,8 +86,20 @@ def fill(src: str, cfg: dict | None, what: str) -> str:
     return CONFIG_RE.sub(lambda m: "/*CONFIG*/" + (js(cfg) if cfg else "null") + "/*CONFIG*/", src)
 
 
-def mint() -> str:
-    return random.choice(ALPHABET) + "".join(random.choice(ALPHABET) for _ in range(5))
+def mint(used: set[str] | None = None) -> str:
+    return deckio.mint_poll_code(used if used is not None else set())
+
+
+def _ls_ids(out: str) -> set[str]:
+    return {parts[1] for ln in out.splitlines()[1:] if len(parts := ln.split()) >= 2}
+
+
+def _existing_codes(deck: pathlib.Path | None) -> set[str]:
+    if not deck or not deck.is_file():
+        return set()
+    doc = deckio.load(deck)
+    return {e["code"] for s in doc.get("slides", []) for e in s.get("elements", [])
+            if e.get("type") == "poll" and e.get("code")}
 
 
 def build_dir(cfg_file: pathlib.Path) -> pathlib.Path:
@@ -143,8 +155,8 @@ def main():
         sys.exit(f"no deck {deck}")
 
     # the bucket: the slide's own when it exists (a poll code never changes), else the pinned one
-    have = run(TOOLS / "slide.py", "ls", deck) if deck and not a.build_only else ""
-    exists = bool(re.search(rf"\s{re.escape(sid)}\s", have))
+    have_ids = _ls_ids(run(TOOLS / "slide.py", "ls", deck)) if deck and not a.build_only else set()
+    exists = sid in have_ids
     code = S.get("code")
     if exists:
         run(TOOLS / "slide.py", "pull", deck, sid)
@@ -154,7 +166,7 @@ def main():
             print(f"  note: {sid}'s poll code is {poll['code']}, the config says {code}: keeping {poll['code']}")
             code = poll["code"]
     if not code:
-        code = mint()
+        code = mint(_existing_codes(deck))
         raw.setdefault("slide", {})["code"] = code
         cfg_file.write_text(json.dumps(raw, ensure_ascii=False, indent=2) + "\n", encoding="utf-8", newline="\n")
         print(f"  minted bucket {code}, pinned in {cfg_file.name}")

@@ -37,6 +37,7 @@ MEDIA = HERE / "media" / "posters"
 SDK = ROOT / "slides" / "src" / "game-sdk.js"
 SHOOT = ROOT / "tools" / "shoot.py"
 sys.path.insert(0, str(ROOT / "tools"))
+import deckio  # noqa: E402
 import legacy  # noqa: E402  (old names: pages built before the rename)
 GAME_META = re.compile(r'<meta name="(?:tessera-game|%s)"' % re.escape(legacy.GAME_META))
 
@@ -91,6 +92,7 @@ def main() -> None:
             w, h = int(e["w"]), int(e["h"])
             ext = ".png" if doc["assets"].get(poster, "").startswith("data:image/png") else ".jpg"
             out = MEDIA / f"{poster}{ext}"
+            tmp_out = BUILD / f"{poster}.tmp{ext}"
             src = BUILD / f"{key}.html"
             errors = []
             if GAME_META.search(page) and SDK.exists():
@@ -98,30 +100,42 @@ def main() -> None:
                 # older global name, which the deck aliases -- alias it here too
                 names = sorted(set(re.findall(r"\bwindow\.(\w+Game)\b", page)) - {"TesseraGame"})
                 alias = "".join(f"window.{n}=window.{n}||window.TesseraGame;" for n in names)
-                page = ("<script>" + SDK.read_text(encoding="utf-8") + "</script><script>" + alias +
-                        "</script>" + page)
+                inject = ("<script>" + SDK.read_text(encoding="utf-8") + "</script><script>" + alias +
+                          "</script>")
+                m_head = re.search(r"<head\b[^>]*>", page, re.I)
+                if m_head:
+                    page = page[:m_head.end()] + "\n" + inject + page[m_head.end():]
+                else:
+                    m_doc = re.search(r"<!doctype\b[^>]*>", page, re.I)
+                    pos = m_doc.end() if m_doc else 0
+                    page = page[:pos] + inject + page[pos:]
             src.write_text(page, encoding="utf-8", newline="\n")
             if key == "page-swarm-cover":
-                errors = shoot_live(src, out, w, h, 250, None)
+                errors = shoot_live(src, tmp_out, w, h, 250, None)
             elif key.startswith("page-hive"):
                 prev = {"question": poll["question"], "code": poll["code"], "kind": "open"} if poll else None
-                errors = shoot_live(src, out, w, h, 6000, prev)
+                errors = shoot_live(src, tmp_out, w, h, 6000, prev)
             elif GAME_META.search(page):
-                errors = shoot_live(src, out, w, h, 2500, None)
+                errors = shoot_live(src, tmp_out, w, h, 2500, None)
             else:
                 clicks = "0" if key.startswith("page-lab") else "last"
                 # a page whose last state lands in a slow sequence says how long to wait
                 settle = re.search(r'<meta name="poster-settle" content="([\d.]+)"', page)
                 r = subprocess.run([sys.executable, str(SHOOT), str(src), "--page", "--size", f"{w}x{h}",
                                     "--clicks", clicks, "--settle", settle[1] if settle else "1.5",
-                                    "--out", str(out)],
+                                    "--out", str(tmp_out)],
                                    capture_output=True, text=True)
                 if r.returncode:
+                    tmp_out.unlink(missing_ok=True)
                     raise SystemExit(f"{key}: shoot.py failed\n{r.stdout}\n{r.stderr}")
+            if errors:
+                tmp_out.unlink(missing_ok=True)
+                raise SystemExit(f"{key}: pageerror(s) while shooting poster: {errors}")
+            deckio.atomic_replace(tmp_out, out)
             mime = "image/png" if ext == ".png" else "image/jpeg"
             done[key] = (poster, out)
             doc["assets"][poster] = f"data:{mime};base64," + base64.b64encode(out.read_bytes()).decode()
-            print(f"{key} -> {out.relative_to(ROOT)} ({w}x{h})" + (f"  page errors: {errors}" if errors else ""))
+            print(f"{key} -> {out.relative_to(ROOT)} ({w}x{h})")
     if not a.no_write:
         write_doc(target, raw, m, doc, backup=False)
         print(f"{target.name}: {len(done)} posters written")

@@ -136,7 +136,11 @@ def retint(doc: dict) -> list[str]:
             if not under:
                 continue
             panel = under[-1]              # the one drawn directly beneath
-            im = Image.open(io.BytesIO(base64.b64decode(data.split(",", 1)[1])))
+            try:
+                im = Image.open(io.BytesIO(base64.b64decode(data.split(",", 1)[1])))
+                im.load()
+            except Exception:
+                continue
             colour, method, share = analyse(im)
             old = panel.get("fill")
             if old != colour or panel.get("fillGradient"):
@@ -166,15 +170,20 @@ def main() -> None:
         return
 
     sys.path.insert(0, str(Path(__file__).resolve().parent))
-    from deck_build import load, write_deck
-    deck = Path(a.paths[0])
-    tpl = load(deck)
-    doc = tpl.doc
-    log = retint(doc)
-    print("\n".join(log) or "no contained pictures on a panel")
-    if a.dry_run or not any("->" in l for l in log):
-        return
-    write_deck(tpl, doc, deck)
+    import deckio
+    import slide
+    deck = Path(a.paths[0]).resolve()
+    if (deck.parent / "build" / f"{deck.name}.live-source.json").exists():
+        sys.exit("Live editor is authoritative. Save or reconcile it before running panel_tint.")
+    with slide.deck_lock(deck):
+        html = deck.read_text(encoding="utf-8")
+        doc = deckio.read(html)
+        log = retint(doc)
+        print("\n".join(log) or "no contained pictures on a panel")
+        if a.dry_run or not any("->" in l for l in log):
+            return
+        deckio.backup(deck)
+        deckio.write_deck_atomic(deck, html, doc)
     print(f"wrote {deck} (backup in build/backups/)")
 
 

@@ -28,20 +28,29 @@ from __future__ import annotations
 import base64
 import copy
 import json
+import os
 import random
 import re
 import sys
+import tempfile
+import time
 import uuid
 from datetime import datetime, timezone
 
 # the document block (decks from before the rename carry an older name: same shape)
-OPEN = re.compile(r'<script type="application/[a-z]+\+json" id="[a-z]+-doc">')
+OPEN = re.compile(r'<script\s+type="application/[a-z]+\+json"\s+id="[a-z]+-doc"\s*>')
 
 def load(path):
-    html = open(path, encoding="utf-8").read()
+    with open(path, encoding="utf-8") as f:
+        html = f.read()
     m = OPEN.search(html)
+    if not m:
+        raise ValueError(f"no tessera document block found in {path}")
     start = m.end()
-    end = html.index("</script>", start)
+    try:
+        end = html.index("</script>", start)
+    except ValueError:
+        raise ValueError(f"unterminated document <script> block in {path}") from None
     doc = json.loads(html[start:end])
     ORIGINAL_SLIDES.update({s["id"]: copy.deepcopy(s) for s in doc["slides"]})
     return html, (start, end), doc
@@ -53,22 +62,52 @@ def save(html, span, doc, out_path):
     s = json.dumps(doc, ensure_ascii=False, separators=(",", ":"))
     s = s.replace("<", "\\u003c")          # REQUIRED: no raw '<' may stay in the block
     start, end = span
-    with open(out_path, "w", encoding="utf-8") as f:
-        f.write(html[:start] + s + html[end:])   # slicing, never re.sub (backslashes)
+    payload = html[:start] + s + html[end:]   # slicing, never re.sub (backslashes)
+    out_dir = os.path.dirname(os.path.abspath(out_path)) or "."
+    fd, tmp_path = tempfile.mkstemp(prefix=".deck-", suffix=".tmp", dir=out_dir)
+    try:
+        with os.fdopen(fd, "w", encoding="utf-8") as f:
+            f.write(payload)
+        for attempt in range(5):
+            try:
+                os.replace(tmp_path, out_path)
+                break
+            except PermissionError:
+                if attempt == 4:
+                    raise
+                time.sleep(0.05 * (attempt + 1))
+    except BaseException:
+        try:
+            os.unlink(tmp_path)
+        except OSError:
+            pass
+        raise
 
 def check(path):
     html, span, doc = load(path)
     assert "<" not in html[span[0]:span[1]], "raw < in the JSON block"
     ids = [s["id"] for s in doc["slides"]]
     assert len(ids) == len(set(ids)), "duplicate slide ids"
-    codes = [e["code"] for s in doc["slides"] for e in s["elements"] if e.get("type") == "poll"]
+    codes = []
+    for s in doc["slides"]:
+        for e in s["elements"]:
+            if e.get("type") == "poll":
+                code = e.get("code")
+                assert code, f"poll element {e.get('id')} on slide {s['id']} missing code"
+                if not s.get("stateOf"):
+                    codes.append(code)
     assert len(codes) == len(set(codes)), "two polls share a code"
+    assets = doc.get("assets", {})
     for s in doc["slides"]:
         for e in s["elements"]:
             for k in ("src", "poster"):
                 v = str(e.get(k, ""))
                 if v.startswith("asset:"):
-                    assert v[6:] in doc["assets"], f"missing asset {v}"
+                    assert v[6:] in assets, f"missing asset {v}"
+            if e.get("type") == "embed" and e.get("asset"):
+                assert e["asset"] in assets, f"missing embed asset {e['asset']}"
+            if e.get("type") == "poll" and e.get("activityAsset"):
+                assert e["activityAsset"] in assets, f"missing poll activityAsset {e['activityAsset']}"
     print("OK", len(ids), "slides")
 
 def summary(doc):
@@ -101,15 +140,19 @@ def copy_slide(doc, slide_id):
     swap = {}
     for e in s["elements"]:
         if e.get("type") == "poll":
-            swap[e["code"]] = e["code"] = mint_code(doc, set(swap.values()))
+            old = e.get("code")
+            new = mint_code(doc, set(swap.values()))
+            e["code"] = new
+            if old:
+                swap[old] = new
     for e in s["elements"]:
         if e.get("type") == "embed" and swap and e.get("asset") in doc["assets"]:
             page = doc["assets"][e["asset"]]
             b64 = page.startswith("data:") and ";base64," in page[:80]
             text = base64.b64decode(page.split(",", 1)[1]).decode("utf-8") if b64 else page
-            if any(old in text for old in swap):
+            if any(re.search(rf"\b{re.escape(old)}\b", text) for old in swap):
                 for old, new in swap.items():
-                    text = text.replace(old, new)
+                    text = re.sub(rf"\b{re.escape(old)}\b", new, text)
                 key = e["asset"] + "-" + s["id"]
                 doc["assets"][key] = (page.split(",", 1)[0] + "," +
                     base64.b64encode(text.encode("utf-8")).decode()) if b64 else text
@@ -258,10 +301,12 @@ def deck_tokens(doc):
 
 def body_font(doc):
     """The deck's own body font (Latin subset), as a data URI, so the figure matches the slides."""
-    fam = doc["theme"]["fontFamily"].split(",")[0].strip().strip("'\"")
-    fonts = [f for f in doc.get("fonts", []) if f["family"] == fam] or doc.get("fonts", [])
-    fonts.sort(key=lambda f: "ext" in f["asset"])
-    return fam, doc["assets"][fonts[0]["asset"]]
+    fam = doc.get("theme", {}).get("fontFamily", "sans-serif").split(",")[0].strip().strip("'\"")
+    fonts = [f for f in doc.get("fonts", []) if f.get("family") == fam] or list(doc.get("fonts", []))
+    if not fonts:
+        return fam, ""
+    fonts.sort(key=lambda f: "ext" in f.get("asset", ""))
+    return fam, doc.get("assets", {}).get(fonts[0].get("asset", ""), "")
 
 def figure_slide_id(doc):
     """A worked slide with a slide title and a figure frame under it (no poll): the one to copy."""
@@ -279,9 +324,14 @@ def figure_page(doc, marks, script, full_bleed=False):
     `const steps = [...]` (one object per state: {on:[ids], pose?, dim?, sel?, dead?, cam?, do?})."""
     vbh = 720 if full_bleed else 480
     fam, font = body_font(doc)
-    css = (FIG_CSS.replace("__TOKENS__", deck_tokens(doc))
-           .replace("font-family:Manrope;", f"font-family:'{fam}';").replace("url(MANROPE)", "url(" + font + ")")
-           .replace("font-family:Manrope,", f"font-family:'{fam}',"))
+    css = FIG_CSS.replace("__TOKENS__", deck_tokens(doc))
+    if font:
+        css = (css.replace("font-family:Manrope;", f"font-family:'{fam}';")
+                  .replace("url(MANROPE)", "url(" + font + ")")
+                  .replace("font-family:Manrope,", f"font-family:'{fam}',"))
+    else:
+        css = re.sub(r"@font-face\{[^}]*\}\s*", "", css, count=1)
+        css = css.replace("font-family:Manrope,", f"font-family:'{fam}',")
     return ("<!DOCTYPE html><html lang='en'><head><meta charset='utf-8'><title>figure</title><style>"
         + css + "</style></head><body><div id='stage'>"
         + f"<svg id='fig' viewBox='0 0 1280 {vbh}' preserveAspectRatio='xMidYMid meet'><defs>"

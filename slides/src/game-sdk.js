@@ -378,7 +378,7 @@
     // ——— screen
     g.latest = function (k) {
       var out = new Map();
-      g.moves.forEach(function (m) { if (m.k === k) out.set(m.slot || m.pid, m); });
+      g.moves.forEach(function (m) { if (m.k === k) out.set(m.slot ? 'slot:' + m.slot : 'pid:' + m.pid, m); });
       return out;
     };
     g.onMoves = function (fn) { fns.moves.push(fn); return g; };

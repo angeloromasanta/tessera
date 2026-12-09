@@ -32,8 +32,8 @@ export default async function handler(req, res) {
   // intermediary must never hand one presenter's verdict to another.
   res.setHeader('cache-control', 'no-store')
   res.setHeader('vary', vary('x-tessera-lecturer'))
-  // hasLecturer returns true for everyone when no password is set, which is
-  // the right answer for `ok` in that case: nothing is gated, so the key you
-  // hold (none) works fine.
+  // The gate fails closed when LECTURER_PASSWORD is unset (hasLecturer returns
+  // false for everyone), so `required` is always true and `ok` reflects whether
+  // a matching key was presented.
   return json(res, 200, { required: lecturerRequired(), ok: hasLecturer(req) })
 }

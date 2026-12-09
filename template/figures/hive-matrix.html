@@ -502,7 +502,7 @@ wipe.addEventListener('click',async()=>{
   wipe.disabled=false;});
 function updateGear(){gear.style.transform=`translate(${OX+(W-56-gear.offsetWidth)*S}px,${OY+30*S}px) scale(${S})`;}
 const join=$('join');
-if(JOIN){$('jQr').src=SERVICE+'/api/qr?c='+encodeURIComponent(JOIN)+'&fg=131d41';
+if(JOIN){$('jQr').src=SERVICE+'/api/qr?c='+encodeURIComponent(JOIN)+'&fg=0D2A2F';
   $('jHost').textContent=SERVICE.replace(/^https?:\/\//,'');$('jCode').textContent=JOIN;
   $('jQr').addEventListener('error',()=>{$('jQr').style.display='none';});}
 function updateJoin(){join.classList.toggle('on',!!JOIN&&status!=='offline');

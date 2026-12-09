@@ -102,7 +102,7 @@ class Posters:
             r = subprocess.run([sys.executable, str(SHOOT), str(page), "--page",
                                 "--size", "1280x720" if full else "1280x500",
                                 "--clicks", "last", "--settle", "1.0", "--out", str(tmp)],
-                               capture_output=True, text=True, timeout=90)
+                               capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=90)
             if r.returncode == 0 and tmp.is_file() and signature(page) == sig:
                 os.replace(tmp, out)
                 with self.lock:
@@ -137,8 +137,18 @@ class Handler(SimpleHTTPRequestHandler):
     def guess_type(self, path):  # extension-less files (the MANROPE font) are fonts here
         return "font/woff2" if not Path(str(path)).suffix else super().guess_type(path)
 
-    def local(self, url_path: str) -> Path:
-        return Path(self.translate_path(url_path))
+    def local(self, url_path: str, unquote: bool = False) -> Path | None:
+        raw = urllib.parse.unquote(url_path) if unquote else url_path
+        rel = raw.split("?", 1)[0].split("#", 1)[0].lstrip("/\\")
+        root = Path(self.directory).resolve()
+        build_root = (root / "build").resolve()
+        try:
+            cand = (root / rel).resolve()
+        except OSError:
+            return None
+        if not cand.is_relative_to(build_root):
+            return None
+        return cand
 
     def do_GET(self) -> None:
         url = urllib.parse.urlsplit(self.path)
@@ -150,27 +160,31 @@ class Handler(SimpleHTTPRequestHandler):
             if "src" in q:  # the page as it is on disk, no watcher: what the editor bakes into the deck
                 f = self.local(q["src"][0])
                 return (self.reply(f.read_bytes(), "text/html; charset=utf-8")
-                        if f.is_file() else self.send_error(404))
+                        if f and f.is_file() else self.send_error(404))
             if "ps" in q:  # the poster's signature, "" while none shows this save
                 f = self.local(q["ps"][0])
-                return self.reply(POSTERS.sig(f) if f.is_file() else "", "text/plain")
+                return self.reply(POSTERS.sig(f) if f and f.is_file() else "", "text/plain")
             if "poster" in q:
-                f = POSTERS.poster(self.local(q["poster"][0]))
-                return self.reply(f.read_bytes(), "image/png") if f.is_file() else self.send_error(404)
+                f = self.local(q["poster"][0])
+                pf = POSTERS.poster(f) if f else None
+                return self.reply(pf.read_bytes(), "image/png") if pf and pf.is_file() else self.send_error(404)
             f = self.local(q.get("p", ["/"])[0])
-            if not f.is_file():
+            if not f or not f.is_file():
                 return self.send_error(404)
             if "ed" in q:  # the editor's poll (not a frame's watcher): keep its poster current
                 POSTERS.want(f)
             return self.reply(signature(f), "text/plain")
-        f = self.local(url.path)
-        if f.is_file() and f.suffix.lower() in (".html", ".htm"):
+        f = self.local(url.path, unquote=True)
+        if not f or not f.is_file():
+            return self.send_error(404)
+        if f.suffix.lower() in (".html", ".htm"):
             body = f.read_bytes()
             tag = (WATCHER % {"sig": json.dumps(signature(f))}).encode("utf-8")
             low = body[:4096].lower()
             i = low.find(b"<head")
-            i = body.index(b">", i) + 1 if i >= 0 else 0
-            return self.reply(body[:i] + tag + body[i:], "text/html; charset=utf-8")
+            j = body.find(b">", i) if i >= 0 else -1
+            pos = j + 1 if j >= 0 else 0
+            return self.reply(body[:pos] + tag + body[pos:], "text/html; charset=utf-8")
         super().do_GET()
 
     def reply(self, body, ctype: str) -> None:
@@ -233,9 +247,10 @@ def cmd_start(a) -> None:
         log.parent.mkdir(parents=True, exist_ok=True)
         kw = ({"creationflags": 0x00000008 | 0x00000200}  # DETACHED_PROCESS | NEW_PROCESS_GROUP
               if os.name == "nt" else {"start_new_session": True})
-        subprocess.Popen([sys.executable, __file__, "serve", str(root), "--port", str(a.port)],
-                         stdout=open(log, "w"), stderr=subprocess.STDOUT,
-                         stdin=subprocess.DEVNULL, **kw)
+        with open(log, "w", encoding="utf-8", errors="replace") as lf:
+            subprocess.Popen([sys.executable, __file__, "serve", str(root), "--port", str(a.port)],
+                             stdout=lf, stderr=subprocess.STDOUT,
+                             stdin=subprocess.DEVNULL, **kw)
         for _ in range(50):
             if running(a.port):
                 break

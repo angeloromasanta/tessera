@@ -247,9 +247,15 @@ for (const el of document.querySelectorAll('[data-edit]')) {
   if (typeof d === 'string') el.textContent = T(k, d);
 }
 const C = (() => {
-  const root = [...document.styleSheets[0].cssRules].find(r => r.selectorText === ':root');
-  return Object.fromEntries([...root.style].filter(p => p.startsWith('--'))
-    .map(p => [p.slice(2), root.style.getPropertyValue(p).trim()]));
+  const out = {};
+  const cs = getComputedStyle(document.documentElement);
+  for (const sh of document.styleSheets) {
+    let rules; try { rules = sh.cssRules; } catch (e) { continue; }
+    for (const r of rules) if (r.selectorText === ':root')
+      for (const p of r.style) if (p.startsWith('--'))
+        out[p.slice(2)] = cs.getPropertyValue(p).trim() || r.style.getPropertyValue(p).trim();
+  }
+  return out;
 })();
 const stage = $('stage');
 /* Only without the SDK; TesseraGame.fit otherwise. A frame can run this before it has a
@@ -301,83 +307,126 @@ const TARGET = typeof CONFIG.target === 'string' && /draw/.test(CONFIG.target) ?
 
 /* ---- untrusted code never runs on this page -------------------------------
    This page holds the lecturer key, so every entry is compiled and run inside
-   Workers, which cannot see it. One worker scores (and is killed if an entry
-   hangs); one paints every tile through the OffscreenCanvas it was handed. */
+   isolated Workers whose network/storage/messaging globals are stripped before
+   any student code executes. Each scored entry runs in a fresh disposable
+   worker (authenticated by a closure-only nonce), and each painted canvas gets
+   its own worker so one student's code cannot poison prototypes or crash
+   another student's tile. */
 const SANDBOX = `
-const HIDE=['self','globalThis','fetch','XMLHttpRequest','WebSocket','importScripts','postMessage',
-  'setTimeout','setInterval','indexedDB','caches','navigator','close'];
-function compile(code){
-  const f=new Function(...HIDE,'"use strict";'+code+'\\n;return typeof draw==="function"?draw:null')();
-  if(!f) throw new Error('no draw function');
+const _post = self.postMessage.bind(self);
+const _raf = self.requestAnimationFrame ? self.requestAnimationFrame.bind(self) : (f => setTimeout(f, 33));
+const _perf = self.performance;
+const _now = Date.now.bind(Date);
+const HIDE = ['self', 'globalThis', 'fetch', 'XMLHttpRequest', 'WebSocket', 'importScripts', 'postMessage',
+  'setTimeout', 'setInterval', 'indexedDB', 'caches', 'BroadcastChannel', 'EventSource', 'navigator', 'close'];
+function lockdown() {
+  for (const k of ['fetch', 'WebSocket', 'XMLHttpRequest', 'importScripts', 'indexedDB', 'caches',
+      'BroadcastChannel', 'EventSource', 'postMessage', 'close', 'navigator']) {
+    try { delete self[k]; } catch (e) {}
+    try { Object.defineProperty(self, k, { value: undefined, configurable: false, writable: false }); } catch (e) {}
+  }
+}
+function compile(code) {
+  const f = new Function(...HIDE, '"use strict";' + code + '\\n;return typeof draw==="function"?draw:null')();
+  if (!f) throw new Error('no draw function');
   return f;
 }
-function fresh(ctx,c){ if(ctx.reset) ctx.reset(); else c.width=c.width; ctx.fillStyle='#fff'; ctx.fillRect(0,0,c.width,c.height); }
+function fresh(ctx, c) { if (ctx.reset) ctx.reset(); else c.width = c.width; ctx.fillStyle = '#fff'; ctx.fillRect(0, 0, c.width, c.height); }
 `;
-const SCORER = SANDBOX + `
-const W=64,H=36,N=24,c=new OffscreenCanvas(W,H),ctx=c.getContext('2d'),
-  c2=new OffscreenCanvas(W,H),soft=c2.getContext('2d',{willReadFrequently:true});
-function frames(fn){
-  const out=[];
-  for(let k=0;k<N;k++){
-    fresh(ctx,c); ctx.scale(W/${DW},H/${DH}); fn(ctx,k/N);
-    // The target is thin lines, so an honest attempt a few pixels off would share no ink with it:
-    // both are blurred first (2px here is 10px of the drawing), and near misses overlap.
-    soft.filter='blur(2px)'; soft.fillStyle='#fff'; soft.fillRect(0,0,W,H); soft.drawImage(c,0,0);
-    const d=soft.getImageData(0,0,W,H).data;
-    out.push(pool(d,W,H,2),pool(d,W,H,4));          // a fine and a coarse reading of each frame
+const SCORE_HELPERS = `
+const W = 64, H = 36, N = 24, c = new OffscreenCanvas(W, H), ctx = c.getContext('2d'),
+  c2 = new OffscreenCanvas(W, H), soft = c2.getContext('2d', { willReadFrequently: true });
+function frames(fn) {
+  const out = [];
+  for (let k = 0; k < N; k++) {
+    fresh(ctx, c); ctx.scale(W / ${DW}, H / ${DH}); fn(ctx, k / N);
+    soft.filter = 'blur(2px)'; soft.fillStyle = '#fff'; soft.fillRect(0, 0, W, H); soft.drawImage(c, 0, 0);
+    const d = soft.getImageData(0, 0, W, H).data;
+    out.push(pool(d, W, H, 2), pool(d, W, H, 4));
   }
   return out;
 }
-// Mean colour per block: the coarse reading forgives a shape that is slightly out of place.
-function pool(d,W,H,B){
-  const w=W/B,h=H/B,g=new Float32Array(w*h*3);
-  for(let y=0;y<H;y++)for(let x=0;x<W;x++)for(let ch=0;ch<3;ch++)
-    g[(Math.floor(y/B)*w+Math.floor(x/B))*3+ch]+=d[(y*W+x)*4+ch]/(B*B);
+function pool(d, W, H, B) {
+  const w = W / B, h = H / B, g = new Float32Array(w * h * 3);
+  for (let y = 0; y < H; y++) for (let x = 0; x < W; x++) for (let ch = 0; ch < 3; ch++)
+    g[(Math.floor(y / B) * w + Math.floor(x / B)) * 3 + ch] += d[(y * W + x) * 4 + ch] / (B * B);
   return g;
 }
-// Mean error per value, fine and coarse weighted equally.
-const diff=(A,B)=>{let s=0;for(let k=0;k<A.length;k++){let e=0;for(let j=0;j<A[k].length;j++)e+=Math.abs(A[k][j]-(B?B[k][j]:255));s+=e/A[k].length}return s};
-let ref=null,blank=1;
-onmessage=e=>{
-  const m=e.data;
-  try{
-    if(m.target){ref=frames(compile(m.target));blank=diff(ref,null)||1;return}
-    const score=Math.max(0,Math.round(100*(1-diff(frames(compile(m.code)),ref)/blank)));
-    postMessage({id:m.id,ok:true,score});
-  }catch(err){postMessage({id:m.id,ok:false,err:String(err&&err.message||err).slice(0,80)})}
+const diff = (A, B) => { let s = 0; for (let k = 0; k < A.length; k++) { let e = 0; for (let j = 0; j < A[k].length; j++) e += Math.abs(A[k][j] - (B ? B[k][j] : 255)); s += e / A[k].length; } return s; };
+`;
+const REF_WORKER = SANDBOX + SCORE_HELPERS + `
+onmessage = e => {
+  const ref = frames(compile(e.data.target));
+  const blank = diff(ref, null) || 1;
+  _post({ ref, blank });
 };
 `;
-const PAINTER = SANDBOX + `
-const tiles=new Map();
-onmessage=e=>{
-  const m=e.data;
-  if(m.ping){postMessage({pong:m.ping});return}
-  if(m.drop){tiles.delete(m.drop);return}
-  let t=tiles.get(m.id);
-  if(m.canvas){t={c:m.canvas,ctx:m.canvas.getContext('2d'),fn:null,bad:0,off:false};tiles.set(m.id,t)}
-  if(!t)return;
-  if('off' in m)t.off=!!m.off;
-  if('code' in m){t.bad=0;try{t.fn=m.code?compile(m.code):null}catch(err){t.fn=null}if(!t.fn)fresh(t.ctx,t.c)}
-};
-function frame(){
-  const now=Date.now(),t=(now%${LOOP})/${LOOP};
-  for(const x of tiles.values()){
-    if(!x.fn||x.bad>3||x.off)continue;
-    const t0=performance.now();
-    try{fresh(x.ctx,x.c);x.ctx.scale(x.c.width/320,x.c.height/180);x.fn(x.ctx,t);if(performance.now()-t0>40)x.bad++}catch(err){x.bad++}
+const SCORER = (nonce) => SANDBOX + SCORE_HELPERS + `
+const _nonce = ${JSON.stringify(nonce)};
+lockdown();
+onmessage = e => {
+  const m = e.data;
+  try {
+    const score = Math.max(0, Math.round(100 * (1 - diff(frames(compile(m.code)), m.ref) / m.blank)));
+    _post({ nonce: _nonce, id: m.id, ok: true, score });
+  } catch (err) {
+    _post({ nonce: _nonce, id: m.id, ok: false, err: String(err && err.message || err).slice(0, 80) });
   }
-  (self.requestAnimationFrame||(f=>setTimeout(f,33)))(frame);
+};
+`;
+const PAINTER_ONE = SANDBOX + `
+let c = null, ctx = null, fn = null, bad = 0, off = false;
+lockdown();
+onmessage = e => {
+  const m = e.data;
+  if (m.ping) { _post({ pong: m.ping }); return; }
+  if (m.canvas) { c = m.canvas; ctx = c.getContext('2d'); fresh(ctx, c); }
+  if ('off' in m) off = !!m.off;
+  if ('code' in m) {
+    bad = 0;
+    try { fn = m.code ? compile(m.code) : null; } catch (err) { fn = null; }
+    if (!fn && ctx && c) fresh(ctx, c);
+  }
+};
+function frame() {
+  if (fn && ctx && c && bad <= 3 && !off) {
+    const t = (_now() % ${LOOP}) / ${LOOP}, t0 = _perf.now();
+    try {
+      fresh(ctx, c); ctx.scale(c.width / 320, c.height / 180); fn(ctx, t);
+      if (_perf.now() - t0 > 40) bad++;
+    } catch (err) { bad++; }
+  }
+  _raf(frame);
 }
 frame();
 `;
-const mkWorker = src => new Worker(URL.createObjectURL(new Blob([src], { type: 'text/javascript' })));
+function mkNonce() {
+  const a = new Uint8Array(12);
+  crypto.getRandomValues(a);
+  return Array.from(a, b => b.toString(16).padStart(2, '0')).join('');
+}
+function mkWorker(src) {
+  const url = URL.createObjectURL(new Blob([src], { type: 'text/javascript' }));
+  const w = new Worker(url);
+  setTimeout(() => URL.revokeObjectURL(url), 5000);
+  return w;
+}
 
-/* scoring: one entry at a time; a hang costs that entry, not the slide */
-let scorer = null, busy = null; const queue = [];
-function startScorer() { scorer = mkWorker(SCORER); scorer.postMessage({ target: TARGET }); scorer.onmessage = e => settle(e.data); }
+/* scoring: compute target reference once, then score each entry in a fresh
+   disposable worker authenticated with a closure-only nonce. */
+let refData = null, refReady = null, busy = null; const queue = [];
+function startScorer() {
+  refReady = new Promise(resolve => {
+    const rw = mkWorker(REF_WORKER);
+    rw.onmessage = e => { refData = e.data; rw.terminate(); resolve(refData); };
+    rw.onerror = () => { rw.terminate(); resolve(null); };
+    rw.postMessage({ target: TARGET });
+  });
+}
 function settle(r) {
-  if (!busy || r.id !== busy.e.id) return;
+  if (!busy || !r || r.id !== busy.e.id || r.nonce !== busy.nonce) return;
   clearTimeout(busy.timer);
+  try { busy.w.terminate(); } catch (err) {}
   const e = busy.e; busy = null;
   if (e.gone) { pump(); return; }
   e.status = r.ok ? 'ok' : 'bad'; e.score = r.ok ? r.score : -1; e.err = r.err || '';
@@ -385,25 +434,43 @@ function settle(r) {
 }
 function pump() {
   if (busy || !queue.length) return;
+  if (!refData) { refReady && refReady.then(pump); return; }
   const e = queue.shift();
-  busy = { e, timer: setTimeout(() => {              // it hung: kill the worker, keep the slide
-    scorer.terminate(); startScorer(); settle({ id: e.id, ok: false, err: 'never finished' });
+  const nonce = mkNonce();
+  const w = mkWorker(SCORER(nonce));
+  busy = { e, w, nonce, timer: setTimeout(() => {
+    try { w.terminate(); } catch (err) {}
+    settle({ nonce, id: e.id, ok: false, err: 'never finished' });
   }, 1500) };
-  scorer.postMessage({ id: e.id, code: e.code });
+  w.onmessage = ev => settle(ev.data);
+  w.onerror = () => settle({ nonce, id: e.id, ok: false, err: 'worker crashed' });
+  w.postMessage({ id: e.id, code: e.code, ref: refData.ref, blank: refData.blank });
 }
 
-/* painting: restarted if a drawing that scored fine later hangs it */
-let painter = null, lastPong = 0, pingN = 0;
-function startPainter() {
-  painter = mkWorker(PAINTER); lastPong = Date.now();
-  painter.onmessage = e => { if (e.data.pong) lastPong = Date.now(); };
+/* per-tile isolated painter workers */
+let pingN = 0;
+function stopWorker(item) {
+  if (item.worker) { try { item.worker.terminate(); } catch (err) {} item.worker = null; }
+  item.sent = false;
+}
+function spawnTileWorker(item, code, isOff) {
+  if (item.sent) {
+    stopWorker(item);
+    const c = document.createElement('canvas');
+    c.width = item.canvas.width; c.height = item.canvas.height;
+    item.canvas.replaceWith(c); item.canvas = c;
+  }
+  const w = item.worker = mkWorker(PAINTER_ONE);
+  item.lastPong = Date.now();
+  w.onmessage = ev => { if (ev.data && ev.data.pong) item.lastPong = Date.now(); };
+  const off = item.canvas.transferControlToOffscreen();
+  w.postMessage({ id: item.id, canvas: off, code: code || '', off: !!isOff }, [off]);
+  item.sent = true;
 }
 function paint(e) {
-  if (!e.sent) {
-    const off = e.canvas.transferControlToOffscreen();
-    painter.postMessage({ id: e.id, canvas: off, code: e.status === 'ok' ? e.code : '' }, [off]);
-    e.sent = true;
-  } else painter.postMessage({ id: e.id, code: e.status === 'ok' ? e.code : '' });
+  const code = e.status === 'ok' ? e.code : '';
+  if (!code) { stopWorker(e); return; }
+  spawnTileWorker(e, code, false);
 }
 
 /* ---- entries, from the game's moves ----------------------------------------
@@ -442,10 +509,10 @@ function ingest(ms) {
   if (any) pump();
 }
 function forget() {                                     // a reset: every entry but the target goes
-  for (const e of entries.slice(1)) { e.gone = true; e.el.remove(); if (e.sent) painter.postMessage({ drop: e.id }); }
+  for (const e of entries.slice(1)) { e.gone = true; e.el.remove(); stopWorker(e); }
   entries.length = 1; byPid.clear(); prompts.clear(); queue.length = 0;
-  if (busy) { clearTimeout(busy.timer); busy = null; }
-  for (const d of cards.values()) { d.el.remove(); if (d.sent) painter.postMessage({ drop: d.id }); }
+  if (busy) { clearTimeout(busy.timer); try { busy.w.terminate(); } catch (err) {} busy = null; }
+  for (const d of cards.values()) { d.el.remove(); stopWorker(d); }
   cards.clear(); picked = null; changed();
 }
 const histOf = e => { const p = e && prompts.get(e.pid); return p ? p.list : []; };
@@ -525,7 +592,7 @@ function layout() {
   entries.forEach(e => e.el.classList.remove('hero', 'names', 'scores'));
   entries.forEach(e => { if (!e.isTarget && !isLive(e.pid)) place(e, COUNTER, 0); });   // removed players
   const on2 = n === 2 && !hero;                         // the cards' drawings paint only while shown
-  if (on2 !== cardsOn) { cardsOn = on2; for (const d of cards.values()) if (d.sent) painter.postMessage({ id: d.id, off: !on2 }); }
+  if (on2 !== cardsOn) { cardsOn = on2; for (const d of cards.values()) if (d.worker) d.worker.postMessage({ off: !on2 }); }
 
   if (n === 0 && !hero) {                               // the brief: only the target
     place(target, { x: 56, y: 112, w: 848, h: 477 });
@@ -615,14 +682,15 @@ function layoutCards() {
     d.ph.dataset.s = !c.e ? 'no drawing yet' : c.e.status === 'bad' ? 'crashed' : c.e.status === 'wait' ? '…' : '';
     if (c.e) {
       const code = c.e.status === 'ok' ? c.e.code : '';
-      if (!d.sent) {
-        const off = d.canvas.transferControlToOffscreen();
-        painter.postMessage({ id: d.id, canvas: off, code, off: !cardsOn }, [off]); d.sent = true; d.code = code;
-      } else if (d.code !== code) { painter.postMessage({ id: d.id, code }); d.code = code; }
+      if (d.code !== code) {
+        d.code = code;
+        if (code) spawnTileWorker(d, code, !cardsOn);
+        else stopWorker(d);
+      }
     }
     if (box.children[k] !== d.el) box.insertBefore(d.el, box.children[k] || null);
   });
-  for (const [k, d] of cards) if (!keep.has(k)) { d.el.remove(); if (d.sent) painter.postMessage({ drop: d.id }); cards.delete(k); }
+  for (const [k, d] of cards) if (!keep.has(k)) { d.el.remove(); stopWorker(d); cards.delete(k); }
   scrollButtons();
 }
 
@@ -846,17 +914,23 @@ async function seedSample() {
 }
 
 /* ---- start ------------------------------------------------------------------- */
-startScorer(); startPainter();
+startScorer();
 setInterval(() => {
-  if (Date.now() - lastPong > 4000) {                 // rebuild every canvas for a new worker
-    painter.terminate(); startPainter();
-    for (const e of entries) { const c = document.createElement('canvas'); c.width = e.canvas.width; c.height = e.canvas.height;
-      e.canvas.replaceWith(c); e.canvas = c; e.sent = false; if (e.status !== 'wait') paint(e); }
-    for (const d of cards.values()) { const c = document.createElement('canvas'); c.width = d.canvas.width; c.height = d.canvas.height;
-      d.canvas.replaceWith(c); d.canvas = c; d.sent = false; }
-    cardsOn = null; changed();
+  const now = Date.now();
+  pingN++;
+  for (const e of entries) {
+    if (!e.worker) continue;
+    if (now - (e.lastPong || now) > 4000) {
+      stopWorker(e);
+      if (!e.isTarget) { e.status = 'bad'; e.err = 'never finished'; changed(); }
+      else paint(e);
+    } else e.worker.postMessage({ ping: pingN });
   }
-  painter.postMessage({ ping: ++pingN });
+  for (const d of cards.values()) {
+    if (!d.worker) continue;
+    if (now - (d.lastPong || now) > 4000) stopWorker(d);
+    else d.worker.postMessage({ ping: pingN });
+  }
 }, 1000);
 const T0 = mkEntry('', true); T0.code = TARGET; T0.status = 'ok'; paint(T0);
 requestAnimationFrame(autoTick);

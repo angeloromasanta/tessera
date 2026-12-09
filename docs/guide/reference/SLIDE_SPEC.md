@@ -154,8 +154,9 @@ type: copy the template's full-bleed image slide (`sl-image-hero`) after
 compiling (`slide.py copy deck.html sl-image-hero --after ID`).
 [TEMPLATE.md](TEMPLATE.md) has the conventions.
 
-Universal optional fields: `id` (stable slide id — set the same id on two
-slides plus `transition: morph` to morph between them), `transition`
+Universal optional fields: `id` (unique, stable slide id — never reuse one across two
+slides; `transition: morph` tweens matching **element** ids across consecutive slides,
+not slide ids), `transition`
 (`fade|slide|morph|none`, default `morph`), `notes` (speaker notes), `background`, and `note` —
 one line of small grey type just above the footer, on any slide type. `note` is
 where a converted deck's source URLs and citations live; `chart` and `table`

@@ -9,7 +9,7 @@ import Selecto from 'selecto'
 import type { Store } from '../store'
 import { t } from '../i18n'
 import { msgKind } from '../legacy'
-import { precedingPoll, dropDevSrc, internAsset, remintPollCodes, uid, type EmbedElement, type Slide, type SlideElement, type TableElement } from '../model'
+import { precedingPoll, dropDevSrc, forkFigureAssets, internAsset, remintPollCodes, uid, type EmbedElement, type Slide, type SlideElement, type TableElement } from '../model'
 import { postChangedTexts, renderSlide, sameLook, sanitizeHtml, slideLook, watchEmbedTexts } from '../render'
 import { autoformatAtCaret, clearAutoformat, markdownToHtml, undoAutoformat } from './markdown'
 import { LineEditor, isLineLike } from './lineedit'
@@ -52,6 +52,7 @@ export class SlideCanvas {
   private zoom = 1
   private zoomLabel: HTMLElement | null = null
   private editing: HTMLElement | null = null
+  private editAbort: AbortController | null = null
   /** when editing a table cell, which cell (else null → text element edit) */
   private editingCell: { r: number; c: number } | null = null
   /** Third inline-edit mode (after text and table cells): a poll's question. */
@@ -749,6 +750,7 @@ export class SlideCanvas {
         this.store.commit(() => {
           const dupes = copies.map((el) => ({ ...el, id: uid(el.type[0]) }))
           remintPollCodes(dupes)
+          forkFigureAssets(this.store.doc, dupes)
           dropDevSrc(dupes)
           this.store.slide.elements.push(...dupes)
           for (const f of frames) {
@@ -871,10 +873,12 @@ export class SlideCanvas {
     const model = this.store.element(node.dataset.elId ?? '')
     if (model?.type === 'text' && typeof model.html === 'string' &&
         (/\{\{|\$/.test(model.html) || inner.dataset.list)) {
-      inner.innerHTML = model.html
+      inner.innerHTML = sanitizeHtml(model.html)
       delete inner.dataset.list
     }
     this.editing = node
+    this.editAbort = new AbortController()
+    const { signal } = this.editAbort
     node.classList.add('tessera-editing')
     inner.contentEditable = 'true'
     inner.focus()
@@ -904,20 +908,20 @@ export class SlideCanvas {
           document.execCommand(cmd)
         }
       }
-    })
+    }, { signal })
     // markdown affordances: **bold** / *italic* / `code` / ~~strike~~ / "- "
     // collapse as you type (⌘Z reverts, backslash escapes); pasted plain
     // text converts the same patterns
     inner.addEventListener('input', () => {
       if (!autoformatAtCaret()) clearAutoformat()
-    })
+    }, { signal })
     inner.addEventListener('paste', (ev) => {
       const text = ev.clipboardData?.getData('text/plain')
       if (!text) return
       ev.preventDefault()
       document.execCommand('insertHTML', false, sanitizeHtml(markdownToHtml(text)))
-    })
-    inner.addEventListener('blur', () => this.commitTextEdit(), { once: true })
+    }, { signal })
+    inner.addEventListener('blur', () => this.commitTextEdit(), { once: true, signal })
   }
 
   /** collaborator presence: notified when text editing starts/stops */
@@ -928,6 +932,8 @@ export class SlideCanvas {
     if (!node) return
     if (this.editingCell) { this.commitCellEdit(node); return }
     if (this.editingPoll) { this.commitPollQuestionEdit(node); return }
+    this.editAbort?.abort()
+    this.editAbort = null
     this.editing = null
     this.onTextEditChange?.(undefined)
     const inner = node.querySelector<HTMLElement>('.tessera-text-inner')
@@ -979,6 +985,8 @@ export class SlideCanvas {
     if (!node || !inner) return
     this.editing = node
     this.editingCell = { r, c }
+    this.editAbort = new AbortController()
+    const { signal } = this.editAbort
     node.classList.add('tessera-editing')
     inner.contentEditable = 'true'
     inner.focus()
@@ -996,15 +1004,15 @@ export class SlideCanvas {
         const cmd = { b: 'bold', i: 'italic', u: 'underline' }[ev.key.toLowerCase()]
         if (cmd) { ev.preventDefault(); document.execCommand(cmd) }
       }
-    })
-    inner.addEventListener('input', () => { if (!autoformatAtCaret()) clearAutoformat() })
+    }, { signal })
+    inner.addEventListener('input', () => { if (!autoformatAtCaret()) clearAutoformat() }, { signal })
     inner.addEventListener('paste', (ev) => {
       const text = ev.clipboardData?.getData('text/plain')
       if (!text) return
       ev.preventDefault()
       document.execCommand('insertHTML', false, sanitizeHtml(markdownToHtml(text)))
-    })
-    inner.addEventListener('blur', () => this.commitTextEdit(), { once: true })
+    }, { signal })
+    inner.addEventListener('blur', () => this.commitTextEdit(), { once: true, signal })
   }
 
   // --- poll question editing ----------------------------------------------------
@@ -1031,6 +1039,8 @@ export class SlideCanvas {
     this.editing = node
     this.editingPoll = true
     this.editingPollField = part?.dataset.pollField ?? 'question'
+    this.editAbort = new AbortController()
+    const { signal } = this.editAbort
     node.classList.add('tessera-editing')
     q.style.opacity = ''
     q.textContent = pollField(el, this.editingPollField) // raw text, in case fields resolved it
@@ -1048,11 +1058,13 @@ export class SlideCanvas {
         ev.preventDefault()
         this.commitTextEdit()
       }
-    })
-    q.addEventListener('blur', () => this.commitTextEdit(), { once: true })
+    }, { signal })
+    q.addEventListener('blur', () => this.commitTextEdit(), { once: true, signal })
   }
 
   private commitPollQuestionEdit(node: HTMLElement) {
+    this.editAbort?.abort()
+    this.editAbort = null
     this.editing = null
     this.editingPoll = false
     this.onTextEditChange?.(undefined)
@@ -1080,6 +1092,8 @@ export class SlideCanvas {
   }
 
   private commitCellEdit(node: HTMLElement) {
+    this.editAbort?.abort()
+    this.editAbort = null
     const cell = this.editingCell!
     const id = node.dataset.elId
     this.editing = null

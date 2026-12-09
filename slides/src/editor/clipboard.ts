@@ -12,6 +12,7 @@
 
 import type { TesseraDoc, Slide, SlideElement } from '../model'
 import { dropDevSrc, forkFigureAssets, remintPollCodes, uid } from '../model'
+import { injectFonts } from '../fonts'
 import { LEGACY_CLIP_TAG } from '../legacy'
 
 export interface ClipPayload {
@@ -23,20 +24,28 @@ export interface ClipPayload {
   fonts?: TesseraDoc['fonts']
 }
 
-function assetKeysOf(els: SlideElement[]): Set<string> {
+function assetKeysOf(els: SlideElement[], fonts?: TesseraDoc['fonts']): Set<string> {
   const keys = new Set<string>()
+  const addRef = (ref: unknown) => {
+    if (typeof ref === 'string' && ref.startsWith('asset:')) keys.add(ref.slice(6))
+  }
   for (const el of els) {
-    // image AND media: both embed through doc.assets, so both can carry a ref
-    if ((el.type === 'image' || el.type === 'media') && typeof el.src === 'string' && el.src.startsWith('asset:')) keys.add(el.src.slice(6))
+    // image, media and embed can carry `asset:` refs in src/poster
+    if (el.type === 'image' || el.type === 'media') addRef(el.src)
+    if (el.type === 'media' || el.type === 'embed') addRef(el.poster)
+    if (el.type === 'poll' && typeof el.activityAsset === 'string') keys.add(el.activityAsset)
     const a = (el as { asset?: string }).asset
-    if (typeof a === 'string') keys.add(a) // svg elements reference an asset key
+    if (typeof a === 'string') keys.add(a) // svg & embed elements reference an asset key
+  }
+  for (const f of fonts ?? []) {
+    if (typeof f.asset === 'string') keys.add(f.asset)
   }
   return keys
 }
 
-function collectAssets(els: SlideElement[], doc: TesseraDoc): Record<string, string> {
+function collectAssets(els: SlideElement[], doc: TesseraDoc, fonts?: TesseraDoc['fonts']): Record<string, string> {
   const out: Record<string, string> = {}
-  for (const k of assetKeysOf(els)) if (doc.assets?.[k] != null) out[k] = doc.assets[k]
+  for (const k of assetKeysOf(els, fonts)) if (doc.assets?.[k] != null) out[k] = doc.assets[k]
   return out
 }
 
@@ -54,8 +63,8 @@ export function serializeSlides(slides: Slide[], doc: TesseraDoc): string {
   const payload: ClipPayload = {
     __tessera: 'clip', kind: 'slides',
     slides: JSON.parse(JSON.stringify(slides)),
-    assets: collectAssets(els, doc),
-    fonts: doc.fonts, // carry typefaces so pasted slides keep their look
+    assets: collectAssets(els, doc, doc.fonts),
+    fonts: doc.fonts ? JSON.parse(JSON.stringify(doc.fonts)) : undefined, // carry typefaces so pasted slides keep their look
   }
   return JSON.stringify(payload)
 }
@@ -79,9 +88,18 @@ function mergeAssets(payload: ClipPayload, doc: TesseraDoc): Map<string, string>
 
 function rewriteRefs(els: SlideElement[], remap: Map<string, string>) {
   if (!remap.size) return
+  const rewriteRef = (ref: string | undefined): string | undefined => {
+    if (typeof ref === 'string' && ref.startsWith('asset:')) {
+      const k = ref.slice(6)
+      if (remap.has(k)) return 'asset:' + remap.get(k)
+    }
+    return ref
+  }
   for (const el of els) {
-    if ((el.type === 'image' || el.type === 'media') && typeof el.src === 'string' && el.src.startsWith('asset:')) {
-      const k = el.src.slice(6); if (remap.has(k)) el.src = 'asset:' + remap.get(k)
+    if (el.type === 'image' || el.type === 'media') el.src = rewriteRef(el.src) ?? el.src
+    if ((el.type === 'media' || el.type === 'embed') && el.poster) el.poster = rewriteRef(el.poster)
+    if (el.type === 'poll' && typeof el.activityAsset === 'string' && remap.has(el.activityAsset)) {
+      el.activityAsset = remap.get(el.activityAsset)
     }
     const a = (el as { asset?: string }).asset
     if (typeof a === 'string' && remap.has(a)) (el as { asset?: string }).asset = remap.get(a)
@@ -90,6 +108,7 @@ function rewriteRefs(els: SlideElement[], remap: Map<string, string>) {
 
 /** Insert pasted elements onto a slide with fresh ids, nudged so they're visible. */
 export function insertElements(payload: ClipPayload, doc: TesseraDoc, slide: Slide): SlideElement[] {
+  const had = new Set(Object.keys(doc.assets ?? {}))
   const remap = mergeAssets(payload, doc)
   const els: SlideElement[] = (payload.elements ?? []).map((e) => ({
     ...(JSON.parse(JSON.stringify(e)) as SlideElement),
@@ -98,6 +117,7 @@ export function insertElements(payload: ClipPayload, doc: TesseraDoc, slide: Sli
   }))
   rewriteRefs(els, remap)
   remintPollCodes(els) // a pasted poll is a new poll, not a second mouth on the old one
+  forkFigureAssets(doc, els, had)
   dropDevSrc(els)
   slide.elements.push(...els)
   return els
@@ -111,7 +131,15 @@ export function insertSlides(payload: ClipPayload, doc: TesseraDoc, at: number):
   const remap = mergeAssets(payload, doc)
   if (payload.fonts?.length) {
     doc.fonts = doc.fonts ?? []
-    for (const f of payload.fonts) if (!doc.fonts.some((g) => g.family === f.family)) doc.fonts.push(f)
+    for (const raw of payload.fonts) {
+      const f = { ...raw, asset: remap.get(raw.asset) ?? raw.asset }
+      const exists = doc.fonts.some((g) =>
+        g.family === f.family &&
+        (g.weight ?? '') === (f.weight ?? '') &&
+        (g.style ?? '') === (f.style ?? '') &&
+        (g.unicodeRange ?? '') === (f.unicodeRange ?? ''))
+      if (!exists) doc.fonts.push(f)
+    }
   }
   const slides: Slide[] = (payload.slides ?? []).map((s) => {
     const copy = JSON.parse(JSON.stringify(s)) as Slide
@@ -124,5 +152,6 @@ export function insertSlides(payload: ClipPayload, doc: TesseraDoc, at: number):
     return copy
   })
   doc.slides.splice(at, 0, ...slides)
+  if (typeof document !== 'undefined' && doc.fonts?.length) injectFonts(doc)
   return slides
 }

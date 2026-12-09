@@ -362,11 +362,8 @@ export class SyncState {
           // the session's shadow shares strings, so an unchanged asset is the
           // same string and skips serializing megabytes
           if (ba[ak] === aa[ak] || JSON.stringify(ba[ak]) === JSON.stringify(aa[ak])) continue
-          // An asset too big to ride in an op is skipped here and travels as a
-          // blob instead: the session uploads it and publishes a reference
-          // under `blobs.<key>`, which IS small enough. Deletions still sync
-          // (v === undefined), so removing an asset is never stranded.
-          if (k === 'assets' && typeof aa[ak] === 'string' && (aa[ak] as string).length > BLOB_INLINE_MAX) continue
+          // BroadcastChannel handles multi-MB strings natively, so assets of any
+          // size sync inline across tabs (and "Present in a new tab").
           const o = push<SetOp>({ ...this.stamp(), op: 'set', k: `${k}.${ak}`, v: clone(aa[ak]) })
           this.regs[`${DOC_NODE} ${k}.${ak}`] = [o.l, o.a]
         }

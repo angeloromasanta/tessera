@@ -258,15 +258,28 @@ function wrap(html, token) {
   let s = String(html || '');
   for (const [k, v] of Object.entries(CONFIG.logos || {})) s = s.split(`logo:${k}"`).join(`${v}"`).split(`logo:${k}'`).join(`${v}'`);
   const n = nonce();
-  const head = `<meta charset="utf-8"><meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'unsafe-inline'; img-src data:; font-src data:; script-src 'nonce-${n}'">`
-    + `<style>${FONTS}\nhtml,body{margin:0;width:1280px;height:720px;overflow:hidden}</style>`;
-  const tail = token ? `<script nonce="${n}">${CHECKER(token)}<\/script>` : '';
-  if (/<head[^>]*>/i.test(s)) s = s.replace(/<head[^>]*>/i, m => m + head);
-  else if (/<html[^>]*>/i.test(s)) s = s.replace(/<html[^>]*>/i, m => m + '<head>' + head + '</head>');
-  else s = '<!doctype html><html><head>' + head + '</head><body>' + s + '</body></html>';
-  if (/<\/body\s*>/i.test(s)) s = s.replace(/<\/body\s*>(?![\s\S]*<\/body\s*>)/i, () => tail + '</body>');
-  else s += tail;
-  return s;
+  const doc = new DOMParser().parseFromString(s, 'text/html');
+  for (const el of doc.querySelectorAll('script, meta[http-equiv], base, iframe, object, embed, link[rel="import"]')) el.remove();
+  for (const el of doc.querySelectorAll('*')) {
+    for (const a of Array.from(el.attributes)) {
+      if (/^on/i.test(a.name)) el.removeAttribute(a.name);
+      else if (/^(href|src|action|formaction|xlink:href)$/i.test(a.name) && /^\s*(javascript|vbscript):/i.test(a.value)) el.removeAttribute(a.name);
+    }
+  }
+  const mc = doc.createElement('meta'); mc.setAttribute('charset', 'utf-8');
+  const csp = doc.createElement('meta');
+  csp.setAttribute('http-equiv', 'Content-Security-Policy');
+  csp.setAttribute('content', `default-src 'none'; style-src 'unsafe-inline'; img-src data:; font-src data:; script-src 'nonce-${n}'`);
+  const st = doc.createElement('style');
+  st.textContent = `${FONTS}\nhtml,body{margin:0;width:1280px;height:720px;overflow:hidden}`;
+  doc.head.prepend(mc, csp, st);
+  if (token) {
+    const sc = doc.createElement('script');
+    sc.setAttribute('nonce', n);
+    sc.textContent = CHECKER(token);
+    doc.body.appendChild(sc);
+  }
+  return '<!doctype html>\n' + doc.documentElement.outerHTML;
 }
 let front = $('fa'), back = $('fb');
 const waiting = new Map();   // token -> resolve
@@ -536,8 +549,11 @@ async function tick() {
   } catch (e) { /* keep going; the next tick tries again */ }
   finally { pulling = false; }
 }
+let starting = false;
 async function start() {
   if (!shownHtml) show(SEED, 1, false);     // the original at once, whatever the network does
+  if (ready || starting || document.visibilityState !== 'visible') return;
+  starting = true;
   try {
     let st = await call('GET', `/api/remix?c=${encodeURIComponent(CODE)}&done=1`);
     if (!st.ver) st = await remix({ op: 'seed', html: SEED });
@@ -553,7 +569,9 @@ async function start() {
     tick();
   } catch (e) {
     note(e.status === 401 ? 'Enter the lecturer key in the deck to run the slide' : `Not connected: ${e.message}`);
-    setTimeout(start, 5000);
+    setTimeout(() => { if (!ready && document.visibilityState === 'visible') start(); }, 5000);
+  } finally {
+    starting = false;
   }
 }
 
@@ -620,8 +638,7 @@ function fit() {
 }
 addEventListener('resize', fit); addEventListener('load', fit);
 if (window.ResizeObserver) new ResizeObserver(fit).observe(document.documentElement);
-setInterval(fit, 1000);
-function frame() { fit(); requestAnimationFrame(frame); }
+const _fitT = setInterval(() => { fit(); if (fitW && fitH) clearInterval(_fitT); }, 1000);
 
 /* ═══════════════════════════ THE LOCKED TITLE ══════════════════ */
 (function lock() {
@@ -652,18 +669,18 @@ function frame() { fit(); requestAnimationFrame(frame); }
   const s = (EMB && (EMB.session || (PREV && PREV.join))) || '';
   if (!host || !s) return;
   $('join').textContent = `${host}/${s}`;
-  $('qr').innerHTML = `<img alt="QR code to join" src="${SERVICE}/api/qr?c=${encodeURIComponent(s)}&fg=000A3C">`;
+  $('qr').innerHTML = `<img alt="QR code to join" src="${SERVICE}/api/qr?c=${encodeURIComponent(s)}&fg=0D2A2F">`;
   const fitJoin = () => { const el = $('join'); for (let px = 15; px >= 10; px--) { el.style.fontSize = px + 'px'; if (el.scrollWidth <= 242) return; } };
   fitJoin(); if (document.fonts && document.fonts.ready) document.fonts.ready.then(fitJoin);
 })();
 window.REMIX = { state: () => ({ live: LIVE, code: CODE, ver: shownVer, paused, busy, done: done.size, ideas: ideas.length, in: nIn }),
                  wrap, render, show, readBucket, nextBatch, pill,
                  versions: () => stack.map(e => e.ver), viewing: () => viewing, view, step, toLive };
-fit(); requestAnimationFrame(frame);
+fit();
 if (LIVE) {
   start();
-  setInterval(() => { if (!document.hidden) tick(); }, TICK);   // every read is billed: none while unseen
-  document.addEventListener('visibilitychange', () => { if (document.visibilityState === 'visible') tick(); });
+  setInterval(() => { if (document.visibilityState === 'visible') { if (!ready) start(); else tick(); } }, TICK);   // every read is billed: none while unseen
+  document.addEventListener('visibilitychange', () => { if (document.visibilityState === 'visible') { if (!ready) start(); else tick(); } });
 } else {
   // the poster, the editor canvas: the original slide and a sample count, said so
   show(SEED, SAMPLE_VERS, false);

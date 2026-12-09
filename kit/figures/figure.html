@@ -177,9 +177,15 @@ path.dead,line.dead,polyline.dead{stroke:var(--line)}
 const SVG = 'http://www.w3.org/2000/svg';
 // The palette, read from :root so the CSS is its one source: C.accent, C['amber-tint'] …
 const C = (() => {
-  const root = [...document.styleSheets[0].cssRules].find(r => r.selectorText === ':root');
-  return Object.fromEntries([...root.style].filter(p => p.startsWith('--'))
-    .map(p => [p.slice(2), root.style.getPropertyValue(p).trim()]));
+  const out = {};
+  const cs = getComputedStyle(document.documentElement);
+  for (const sh of document.styleSheets) {
+    let rules; try { rules = sh.cssRules; } catch (e) { continue; }
+    for (const r of rules) if (r.selectorText === ':root')
+      for (const p of r.style) if (p.startsWith('--'))
+        out[p.slice(2)] = cs.getPropertyValue(p).trim() || r.style.getPropertyValue(p).trim();
+  }
+  return out;
 })();
 const layer = { links: document.getElementById('links'),
                 shapes: document.getElementById('shapes'),

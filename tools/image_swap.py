@@ -53,13 +53,11 @@ def main():
     ap.add_argument("--png", action="store_true", help="embed as PNG (keeps transparency)")
     a = ap.parse_args()
 
+    import slide
     deck = Path(a.deck)
-    text = deck.read_text(encoding="utf-8")
-    m = BLOCK.search(text)
-    if not m:
-        sys.exit(f"no #{deckio.DOC_ID} block found")
-    doc = json.loads(m.group(2))
-    assets = doc.setdefault("assets", {})
+    target = slide.open_target(str(deck))
+    doc = target.doc
+    assets = doc.get("assets") or {}
     images = {k: v[:22] for k, v in assets.items() if isinstance(v, str) and v.startswith("data:image")}
 
     if not a.pairs:
@@ -67,32 +65,20 @@ def main():
             print(f"{k:<28} {v}")
         return
 
+    updates = {}
     for pair in a.pairs:
         key, _, file = pair.partition("=")
         if key not in assets:
             sys.exit(f"asset '{key}' is not in the deck; keys: {', '.join(images)}")
-        assets[key] = encode(Path(file), a.max_width, a.png)
-        print(f"{key} <- {file} ({len(assets[key]) // 1024} KB)")
+        updates[key] = encode(Path(file), a.max_width, a.png)
+        print(f"{key} <- {file} ({len(updates[key]) // 1024} KB)")
 
-    guard = deck.parent / "build" / f"{deck.name}.live-source.json"
-    if guard.exists():
-        # The open editor owns the file: send the new assets as patches.
-        import slide
-        live = slide.live_for_file(deck)
-        patches = [{"path": ["assets", k], "before": live.doc["assets"].get(k), "value": assets[k]}
-                   for k in (pair.partition("=")[0] for pair in a.pairs)]
-        live.apply(patches, "image_swap")
+    patches = [{"path": ["assets", k], "before": assets.get(k), "value": v} for k, v in updates.items()]
+    target.apply(patches, "image_swap")
+    if target.live:
         print(f"sent {len(patches)} asset(s) to the live editor; it saves the file itself")
-        return
-
-    # Escape '<' so the block can never contain a closing script tag.
-    body = deckio.encode(doc)
-    new = text[: m.start(2)] + body + text[m.end(2):]
-    bak = deckio.backup(deck)
-    deck.write_text(new, encoding="utf-8")
-    # Re-parse our own output before calling it done.
-    json.loads(BLOCK.search(new).group(2))
-    print(f"wrote {deck} ({len(new) // 1024} KB)" + (f", backup {bak}" if bak else ""))
+    else:
+        print(f"wrote {target.path} ({target.path.stat().st_size // 1024} KB, backup in build/backups/)")
 
 
 if __name__ == "__main__":

@@ -70,6 +70,7 @@ let managedTypes: string[] = []
 export function registerShellBlocks(fn: () => ShellBlock[], types: string[]): void {
   shellBlocks = fn
   managedTypes = types
+  template = null
 }
 
 /** Every extra block currently in THIS document (as loaded from disk). */
@@ -336,7 +337,9 @@ async function encryptBody(json: string, password: string): Promise<string> {
 /** Decrypt an envelope with a candidate password; null on wrong password. */
 export async function decryptEnvelope(env: EncEnvelope, password: string): Promise<string | null> {
   try {
-    const key = await deriveKey(password, eb64.dec(env.salt), env.it || ENC_ITERATIONS)
+    const it = env.it === undefined ? ENC_ITERATIONS : env.it
+    if (typeof it !== 'number' || !Number.isInteger(it) || it < 10_000 || it > 5_000_000) return null
+    const key = await deriveKey(password, eb64.dec(env.salt), it)
     const pt = await crypto.subtle.decrypt(
       { name: 'AES-GCM', iv: eb64.dec(env.iv) as BufferSource }, key, eb64.dec(env.data) as BufferSource)
     return new TextDecoder().decode(pt)
@@ -371,7 +374,7 @@ export function suggestedFileName(doc: KernelDoc, suffix = ''): string {
 type SaveResult = 'saved' | 'saved-as' | 'downloaded' | 'cancelled'
 
 interface FsFileHandle {
-  createWritable(): Promise<{ write(data: Blob): Promise<void>; close(): Promise<void> }>
+  createWritable(): Promise<{ write(data: Blob): Promise<void>; close(): Promise<void>; abort?(): Promise<void> }>
   name: string
   // Present in every shipping implementation, optional here because the spec
   // moved them around (they were `FileSystemHandle.queryPermission` before
@@ -421,16 +424,17 @@ let handleDb: Promise<IDBDatabase | null> | null = null
 
 function openHandleDb(): Promise<IDBDatabase | null> {
   if (handleDb) return handleDb
+  if (typeof indexedDB === 'undefined') return Promise.resolve(null)
+  let req: IDBOpenDBRequest
+  try { req = indexedDB.open(HANDLE_DB, 1) } catch { return Promise.resolve(null) }
   handleDb = new Promise((resolve) => {
-    if (typeof indexedDB === 'undefined') { resolve(null); return }
-    let req: IDBOpenDBRequest
-    try { req = indexedDB.open(HANDLE_DB, 1) } catch { resolve(null); return }
     req.onupgradeneeded = () => {
       const db = req.result
       if (!db.objectStoreNames.contains(HANDLE_STORE)) db.createObjectStore(HANDLE_STORE, { keyPath: 'docId' })
     }
     req.onsuccess = () => resolve(req.result)
-    req.onerror = () => resolve(null)
+    req.onerror = () => { handleDb = null; resolve(null) }
+    req.onblocked = () => { handleDb = null; resolve(null) }
   })
   return handleDb
 }
@@ -579,8 +583,13 @@ async function pickHandle(
 
 async function writeHandle(handle: FsFileHandle, html: string | string[]) {
   const writable = await handle.createWritable()
-  await writable.write(new Blob(typeof html === 'string' ? [html] : html, { type: 'text/html' }))
-  await writable.close()
+  try {
+    await writable.write(new Blob(typeof html === 'string' ? [html] : html, { type: 'text/html' }))
+    await writable.close()
+  } catch (err) {
+    await writable.abort?.().catch(() => {})
+    throw err
+  }
 }
 
 /**
@@ -683,9 +692,11 @@ export function saveFile(doc: KernelDoc, forcePicker = false): Promise<SaveResul
   // A save that arrives while one is still at its dialog JOINS it rather than
   // queueing behind it. Queued, it would run the moment the first one ended —
   // and if that one was cancelled, failed, or fell back to a download, there is
-  // no handle yet and a SECOND dialog pops up right after the first. The
-  // document is live, so the in-flight save already writes the latest state.
+  // no handle yet and a SECOND dialog pops up right after the first. Remember
+  // the latest doc so if the in-flight save completes with a handle we write
+  // fresh bytes if anything changed while the dialog or write was in flight.
   if (pendingSave && !forcePicker) {
+    pendingResaveDoc = doc
     console.info('tessera: save requested while one is in progress — joining it')
     return pendingSave
   }
@@ -702,11 +713,12 @@ export function saveFile(doc: KernelDoc, forcePicker = false): Promise<SaveResul
   })
   if (!forcePicker) {
     pendingSave = run
-    run.then(() => { pendingSave = null }, () => { pendingSave = null })
+    run.then(() => { pendingSave = null; pendingResaveDoc = null }, () => { pendingSave = null; pendingResaveDoc = null })
   }
   return run
 }
 let pendingSave: Promise<SaveResult> | null = null
+let pendingResaveDoc: KernelDoc | null = null
 
 async function saveFileNow(doc: KernelDoc, forcePicker: boolean): Promise<SaveResult> {
   if (!hasFsAccess()) {
@@ -718,19 +730,21 @@ async function saveFileNow(doc: KernelDoc, forcePicker: boolean): Promise<SaveRe
   // last time, if it is this very file. This is the path that turns "Save As
   // every session" into a plain in-place save.
   const held = fileHandle ?? (forcePicker ? null : await recallHandle(doc, true))
+  const usedPicker = forcePicker || !held
 
   // Kick off whatever needs user activation FIRST (see saveFile) — and then
   // serialize WHILE the native dialog is up rather than after it closes.
   // Chrome truncates a picked file the moment the user confirms, so every
   // millisecond of serialization after that point is a zero-byte file on disk;
   // done during the dialog, the bytes are ready before the file is touched.
-  const picking: Promise<FsFileHandle | null> = forcePicker || !held
+  const picking: Promise<FsFileHandle | null> = usedPicker
     ? pickHandle(doc)
     : ensureWritable(held, true).then((ok) =>
       // The grant lapsed and re-prompting was refused or unavailable. Ask
       // where to put the file instead of failing — the user asked to save.
       ok ? held : pickHandle(doc))
-  const building = serializeAuto(doc)
+  let snapJson = JSON.stringify(doc)
+  const building = serializeJsonParts(snapJson, doc.title).then((parts) => parts.join(''))
   building.catch(() => undefined) // reported below, where it is awaited
 
   let handle: FsFileHandle | null
@@ -754,6 +768,28 @@ async function saveFileNow(doc: KernelDoc, forcePicker: boolean): Promise<SaveRe
   }
   fileHandle = handle
   void rememberHandle(doc, handle)
+
+  // If the doc changed while the picker or write was in flight (or another
+  // save joined pendingSave), follow up immediately with fresh bytes through
+  // the now-held handle so we never resolve 'saved' on a stale snapshot.
+  let checkLatest = usedPicker || pendingResaveDoc !== null
+  while (checkLatest) {
+    const latestDoc = pendingResaveDoc ?? doc
+    pendingResaveDoc = null
+    const latestJson = JSON.stringify(latestDoc)
+    if (latestJson !== snapJson) {
+      snapJson = latestJson
+      const latestParts = await serializeJsonParts(latestJson, latestDoc.title)
+      try {
+        await writeHandle(handle, latestParts)
+      } catch (err) {
+        if (!isDenied(err)) throw err
+        downloadFile(latestParts.join(''), suggestedFileName(latestDoc))
+        return 'downloaded'
+      }
+    }
+    checkLatest = pendingResaveDoc !== null
+  }
   return fresh ? 'saved-as' : 'saved'
 }
 

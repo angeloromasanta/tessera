@@ -60,11 +60,12 @@ export function diskChanges(baseJson: string, diskJson: string): Patch[] {
 export function foldDiskChanges(current: TesseraDoc, baseJson: string, diskJson: string): Fold {
   const disk = JSON.parse(diskJson)
   if (!disk || (disk.format !== FORMAT && disk.format !== LEGACY_SLIDES_FORMAT) || !Array.isArray(disk.slides)) throw new OtherDeckError('the file no longer holds a readable deck')
-  const baseId = JSON.parse(baseJson)?.docId
+  const base = JSON.parse(baseJson)
+  const baseId = base?.docId
   if (typeof disk.docId === 'string' && disk.docId && disk.docId !== current.docId && disk.docId !== baseId) {
     throw new OtherDeckError('the file on disk is now another deck (different docId)')
   }
-  const theirs = diskChanges(baseJson, diskJson)
+  const theirs = diff(base, disk).filter((p) => !(typeof p.path[0] === 'string' && SKIP_ROOT.has(p.path[0])))
   const working = clone(current)
   let applied = 0
   const kept: string[] = []
@@ -80,6 +81,9 @@ export function foldDiskChanges(current: TesseraDoc, baseJson: string, diskJson:
     } catch {
       kept.push(fmt(p.path))
     }
+  }
+  if (!Array.isArray(working.slides) || working.slides.length < 1) {
+    throw new OtherDeckError('merging disk changes would leave the deck with no slides')
   }
   return { doc: working, applied, kept }
 }

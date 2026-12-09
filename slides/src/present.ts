@@ -10,7 +10,7 @@ import { anim, resetXform } from './anim'
 import { chartSnapshotSvg, mountChart } from './charts'
 import type { TesseraDoc, GradientFill, PollElement, ShapeElement, Slide, SlideElement } from './model'
 import { BACK_LINK, morphKey, precedingPoll, quizStats, ratingScale, ratingStats, tallyChoices } from './model'
-import { applyElementFrame, gradientLineCoords, renderPollAsk, renderPollBars, renderPollBody, renderSlide, summaryHtml } from './render'
+import { applyElementFrame, gradientLineCoords, renderPollAsk, renderPollBars, renderPollBody, renderSlide, sameLook, summaryHtml } from './render'
 import { activityPageWithTexts, askForLecturerKey, claimSession, ensureLecturerKey, fetchPoll, publishActive, publishActivityHtml, setOnLecturerKey, summarizePoll, type PollAnswer } from './poll'
 import { paintSpeaker, setSpeakerWindow, speakerIdleBody, speakerWindow } from './screens'
 import { t } from './i18n'
@@ -237,6 +237,8 @@ export function startPresentation(
   // true when we adopted a speaker window the EDITOR opened — we drive it but
   // must not close it on exit (it lives beyond this present session).
   let speakerAdopted = false
+  let speakerKeyCleanup: (() => void) | null = null
+  const resizeTimers: number[] = []
   // set while the speaker window is open: rebuilds its rail and grid after a
   // live edit added, removed or reordered slides
   let rebuildSpeakerRail: (() => void) | null = null
@@ -318,7 +320,7 @@ export function startPresentation(
       const section = slidesEl.children[cur] as HTMLElement | undefined
       const slide = doc.slides[cur]
       if (section && slide) {
-        anim.killTweensOf(section.querySelectorAll('.tessera-el'))
+        anim.killTweensOf(section.querySelectorAll('.tessera-el, .tessera-el *'))
         for (const el of slide.elements) {
           const node = section.querySelector<HTMLElement>(`[data-el-id="${CSS.escape(el.id)}"]`)
           if (node) { applyElementFrame(node, el); resetXform(node) }
@@ -377,11 +379,13 @@ export function startPresentation(
       for (const st of document.querySelectorAll('style')) d.head.appendChild(d.importNode(st, true))
     }
     d.body.className = 'tessera-speaker'
+    const esc = (s: string) =>
+      s.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;').replace(/'/g, '&#39;')
     const navBtn = (k: string, glyph: string, label: string) =>
-      `<button class="sv-btn" data-nav="${k}" title="${label}" aria-label="${label}">${glyph}</button>`
+      `<button class="sv-btn" data-nav="${k}" title="${esc(label)}" aria-label="${esc(label)}">${glyph}</button>`
     d.body.innerHTML =
       `<div class="sv-top">` +
-        `<div class="sv-timer" title="${t('Click to reset')}">00:00</div>` +
+        `<div class="sv-timer" title="${esc(t('Click to reset'))}">00:00</div>` +
         `<div class="sv-clock"></div>` +
         `<div class="sv-count"></div>` +
         `<div class="sv-ctrls">` +
@@ -397,8 +401,8 @@ export function startPresentation(
       `<div class="sv-main">` +
         `<div class="sv-current"></div>` +
         `<div class="sv-side">` +
-          `<div class="sv-next-wrap"><div class="sv-label">${t('Next')}</div><div class="sv-nextbox"></div></div>` +
-          `<div class="sv-notes-wrap"><div class="sv-label">${t('Notes')}</div><div class="sv-notes"></div></div>` +
+          `<div class="sv-next-wrap"><div class="sv-label">${esc(t('Next'))}</div><div class="sv-nextbox"></div></div>` +
+          `<div class="sv-notes-wrap"><div class="sv-label">${esc(t('Notes'))}</div><div class="sv-notes"></div></div>` +
         `</div>` +
       `</div>` +
       `<div class="sv-rail"></div>` +
@@ -470,7 +474,8 @@ export function startPresentation(
     })
 
     // drive the show FROM the speaker window (its keys fire in its own document)
-    d.addEventListener('keydown', (ev: KeyboardEvent) => {
+    speakerKeyCleanup?.()
+    const onSpeakerKey = (ev: KeyboardEvent) => {
       const k = ev.key
       if (k === 'ArrowRight' || k === 'PageDown' || k === ' ') { ev.preventDefault(); stepOrNavigate(1, k) }
       else if (k === 'ArrowLeft' || k === 'PageUp') { ev.preventDefault(); stepOrNavigate(-1, k) }
@@ -482,7 +487,9 @@ export function startPresentation(
       else if (k === 'g' || k === 'G') { ev.preventDefault(); toggleGrid() }
       else if (k === 'm' || k === 'M') { ev.preventDefault(); toggleReduceMotion() }
       else if (k === 'Escape' && !grid.hasAttribute('hidden')) { ev.preventDefault(); toggleGrid(false) }
-    })
+    }
+    d.addEventListener('keydown', onSpeakerKey)
+    speakerKeyCleanup = () => d.removeEventListener('keydown', onSpeakerKey)
 
     updateSpeaker()
     if (!speakerAdopted && wasFullscreen) {
@@ -513,9 +520,14 @@ export function startPresentation(
    */
   let wakeLock: { release(): Promise<void> } | null = null
   const acquireWakeLock = async () => {
+    if (exited) return
     const wl = (navigator as any).wakeLock
     if (!wl || wakeLock || document.visibilityState !== 'visible') return
-    try { wakeLock = await wl.request('screen') } catch { /* denied or unsupported */ }
+    try {
+      const held = await wl.request('screen')
+      if (exited) { void held?.release?.().catch(() => {}); return }
+      wakeLock = held
+    } catch { /* denied or unsupported */ }
   }
   const releaseWakeLock = () => {
     const held = wakeLock
@@ -550,14 +562,21 @@ export function startPresentation(
     stopLive?.()
     setOnLecturerKey(null)
     clearTimeout(liveTimer)
+    clearTimeout(toastTimer)
+    for (const id of resizeTimers) clearTimeout(id)
+    resizeTimers.length = 0
     // measurements are keyed by slide INDEX, so they'd be wrong for the next
     // show if the deck was edited in between — never carry them across
     symCache.clear()
     pauseMediaIn(slidesEl) // stop any playing clip before teardown
     // Every section, not just the current one: Reveal's viewDistance cache may
-    // hold a mounted poll on a neighbour, and a leaked interval would keep
-    // hitting the poll service for the rest of the session.
-    for (const section of slidesEl.children) disposeLivePolls(section as HTMLElement)
+    // hold a mounted poll or chart on a neighbour, and a leaked interval or
+    // tooltip/listener would keep running for the rest of the session.
+    for (const section of slidesEl.children) {
+      disposeLiveCharts(undefined as unknown as Slide, section as HTMLElement)
+      disposeLivePolls(section as HTMLElement)
+    }
+    anim.killAll()
     slideEntered(null) // the figures on screen hear `on: false` before they go
     // The talk is over: close the audience's question so nobody keeps typing
     // into a room that has stopped listening.
@@ -580,6 +599,8 @@ export function startPresentation(
     releaseWakeLock()
     reduceQuery.removeEventListener?.('change', onMotionQuery)
     clearInterval(speakerTimer)
+    speakerKeyCleanup?.()
+    speakerKeyCleanup = null
     if (speaker && !speaker.closed) {
       if (speakerAdopted) {
         // editor-owned window — leave it open, reset to the idle placeholder so
@@ -766,10 +787,10 @@ export function startPresentation(
     const toIdx = [...slidesEl.children].indexOf(to)
     releaseEmbedFocus() // however we got here — a click, a swipe, the speaker view
     if (from) {
-      // Kill the outgoing slide's tweens, then restore model frames —
-      // a tween killed during its delay would otherwise leave the element
-      // stuck at its "from" state (invisible) for every future visit.
-      anim.killTweensOf(from.querySelectorAll('.tessera-el'))
+      // Kill the outgoing slide's tweens (including child SVG tweens like dash-march),
+      // then restore model frames — a tween killed during its delay would otherwise
+      // leave the element stuck at its "from" state (invisible) for every future visit.
+      anim.killTweensOf(from.querySelectorAll('.tessera-el, .tessera-el *'))
       const fromSlide = doc.slides[fromIdx]
       for (const el of fromSlide?.elements ?? []) {
         const node = from.querySelector<HTMLElement>(`[data-el-id="${CSS.escape(el.id)}"]`)
@@ -836,10 +857,18 @@ export function startPresentation(
   // edits the document; each change repaints only what changed. A slide's
   // signature leaves out its notes (they only reach the speaker view) and its
   // comments (the review list), so typing a comment never reloads a figure.
-  const slideSig = (s: Slide) => JSON.stringify({ ...s, notes: undefined, comments: undefined })
+  const slideSig = (s: Slide): { sig: string; assets: string[] } => {
+    const sig = JSON.stringify({ ...s, notes: undefined, comments: undefined })
+    const all = doc.assets ?? {}
+    const assets: string[] = []
+    for (const k of Object.keys(all).sort()) {
+      if (sig.includes(k)) assets.push(k, all[k])
+    }
+    return { sig, assets }
+  }
   const deckSig = (d: TesseraDoc) =>
     JSON.stringify([d.title, d.meta, d.size, d.theme, d.present, d.poll, d.fonts, d.layouts])
-  const sigs = new Map<string, string>()
+  const sigs = new Map<string, { sig: string; assets: string[] }>()
   let shownDeckSig = deckSig(doc)
   for (const sl of doc.slides) sigs.set(sl.id, slideSig(sl))
   let liveTimer = 0
@@ -858,7 +887,8 @@ export function startPresentation(
       const sig = slideSig(sl)
       let sec = byId.get(sl.id)
       byId.delete(sl.id)
-      if (sec && !all && sigs.get(sl.id) === sig) {
+      const prevSig = sigs.get(sl.id)
+      if (sec && !all && prevSig && sameLook(prevSig, sig)) {
         // notes alone: no repaint
         const aside = sec.querySelector('aside.notes')
         if ((aside?.textContent ?? '') !== (sl.notes ?? '')) {
@@ -875,7 +905,7 @@ export function startPresentation(
           curChanged = true
           postSlide(sec, false) // the old figures hear `on: false` before they go
           pauseMediaIn(sec)
-          anim.killTweensOf(sec.querySelectorAll('.tessera-el'))
+          anim.killTweensOf(sec.querySelectorAll('.tessera-el, .tessera-el *'))
           disposeLiveCharts(sl, sec)
         }
         disposeLivePolls(sec)
@@ -886,31 +916,47 @@ export function startPresentation(
     // slides that are gone
     for (const [id, sec] of byId) {
       sigs.delete(id)
+      anim.killTweensOf(sec.querySelectorAll('.tessera-el, .tessera-el *'))
+      disposeLiveCharts(undefined as unknown as Slide, sec)
       disposeLivePolls(sec)
       pauseMediaIn(sec)
+      if (slideOn === sec) { postSlide(sec, false); slideOn = null }
       sec.remove()
     }
     const moved = order.length !== before.length || order.some((sec, i) => before[i] !== sec)
+    let replacedCur: HTMLElement | undefined
     if (moved) {
       for (const sec of order) slidesEl.appendChild(sec) // appendChild moves: the order is the doc's
       symCache.clear() // measurements are keyed by index
       recount()
       deck.sync()
       // stay on the slide that was on screen; if it is gone, the nearest one
-      const at = cur && cur.isConnected ? order.indexOf(cur) : Math.min(deck.getIndices().h, order.length - 1)
-      deck.slide(Math.max(0, at), 0)
+      const curGone = !cur || !cur.isConnected
+      const at = Math.max(0, !curGone ? order.indexOf(cur) : Math.min(deck.getIndices().h, order.length - 1))
+      deck.slide(at, 0)
+      // When the active slide is deleted and its replacement lands at the same
+      // index (e.g. deleting slide 0 while viewing slide 0), Reveal does not
+      // fire `slidechanged` — mount live polls/charts/media on the replacement.
+      if (curGone && order[at] && slideOn !== order[at]) replacedCur = order[at]
       rebuildSpeakerRail?.()
     }
-    if (curChanged && cur?.isConnected) {
-      const i = order.indexOf(cur)
+    const remount = replacedCur ?? (curChanged && cur?.isConnected ? cur : undefined)
+    if (remount) {
+      const i = order.indexOf(remount)
       const sl = doc.slides[i]
       if (sl) {
-        wireHoverFocus(sl, cur)
-        mountLiveCharts(sl, cur)
-        mountLivePolls(doc, sl, cur, onPollSummary)
-        cacheSlideSymbols(doc, cur, i)
-        if (slideOn === cur) postSlide(cur, true)
-        startMediaIn(cur)
+        if (replacedCur && !reduceMotion) {
+          runEnterFx(sl, remount)
+          runAmbientFx(sl, remount)
+          restartSvgAnimations(remount)
+        }
+        wireHoverFocus(sl, remount)
+        mountLiveCharts(sl, remount)
+        mountLivePolls(doc, sl, remount, onPollSummary)
+        cacheSlideSymbols(doc, remount, i)
+        if (replacedCur) slideEntered(remount)
+        else if (slideOn === remount) postSlide(remount, true)
+        startMediaIn(remount)
       }
     }
     deck.layout()
@@ -929,6 +975,7 @@ export function startPresentation(
   })
 
   deck.initialize().then(() => {
+    if (exited) return
     deckReady = true
     if (startIndex > 0) deck.slide(startIndex, 0)
     // if the speaker view was opened before init (macOS reorder), fill it now
@@ -936,8 +983,7 @@ export function startPresentation(
     // late layout: fonts/images that finish loading after init can change
     // the measured size, and the boot viewport may still be settling
     window.addEventListener('resize', onResize)
-    setTimeout(onResize, 120)
-    setTimeout(onResize, 600)
+    resizeTimers.push(window.setTimeout(onResize, 120), window.setTimeout(onResize, 600))
     const first = slidesEl.children[startIndex] as HTMLElement | undefined
     if (first) {
       if (!reduceMotion) {
@@ -1083,6 +1129,7 @@ function mountLivePolls(
   let first = (slide?.elements ?? []).find((e) => e.type === 'poll' && !e.frozen) as PollElement | undefined
   if (!first && slide?.elements.some((e) => e.type === 'embed' && e.keepPollOpen)) {
     first = precedingPoll(doc, doc.slides.findIndex((s) => s.id === slide.id))
+    if (first?.frozen) first = undefined
   }
   void publishActive(doc, first ?? null, { service: deckPollService(doc) })
 }

@@ -44,7 +44,7 @@ export function watchPhone(apply: (on: boolean) => void) {
 const div = (cls: string) => Object.assign(document.createElement('div'), { className: cls })
 
 /** Elements whose live and still renderings differ. */
-const LIVE_TYPES = new Set(['embed', 'video', 'audio', 'svg'])
+const LIVE_TYPES = new Set(['embed', 'media', 'svg'])
 
 interface Card {
   id: string

@@ -261,12 +261,25 @@ function drawPreview(html) {
     const fit = () => { frame.style.transform = `scale(${box.clientWidth / 1280})`; };
     fit(); addEventListener('resize', fit);
   }
-  const csp = `<meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'unsafe-inline'; img-src data:; font-src data:">`
-    + '<style>html,body{margin:0;width:1280px;height:720px;overflow:hidden}img[src^="logo:"]{visibility:hidden}</style>';
-  let s = String(html);
-  s = /<head[^>]*>/i.test(s) ? s.replace(/<head[^>]*>/i, m => m + csp) : csp + s;
-  s = /<\/body\s*>/i.test(s) ? s.replace(/<\/body\s*>(?![\s\S]*<\/body\s*>)/i, () => lockCard() + '</body>') : s + lockCard();
-  frame.srcdoc = s;
+  const doc = new DOMParser().parseFromString(String(html || ''), 'text/html');
+  for (const el of doc.querySelectorAll('script, meta[http-equiv], base, iframe, object, embed, link[rel="import"]')) el.remove();
+  for (const el of doc.querySelectorAll('*')) {
+    for (const a of Array.from(el.attributes)) {
+      if (/^on/i.test(a.name)) el.removeAttribute(a.name);
+      else if (/^(href|src|action|formaction|xlink:href)$/i.test(a.name) && /^\s*(javascript|vbscript):/i.test(a.value)) el.removeAttribute(a.name);
+    }
+  }
+  const mc = doc.createElement('meta'); mc.setAttribute('charset', 'utf-8');
+  const csp = doc.createElement('meta');
+  csp.setAttribute('http-equiv', 'Content-Security-Policy');
+  csp.setAttribute('content', "default-src 'none'; style-src 'unsafe-inline'; img-src data:; font-src data:");
+  const st = doc.createElement('style');
+  st.textContent = 'html,body{margin:0;width:1280px;height:720px;overflow:hidden}img[src^="logo:"]{visibility:hidden}';
+  doc.head.prepend(mc, csp, st);
+  const tpl = doc.createElement('template');
+  tpl.innerHTML = lockCard();
+  doc.body.appendChild(tpl.content);
+  frame.srcdoc = '<!doctype html>\n' + doc.documentElement.outerHTML;
 }
 let polling = false;
 async function poll() {

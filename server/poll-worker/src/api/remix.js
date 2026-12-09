@@ -37,7 +37,7 @@
 // and which the screen hands to the background page. Settings are data the
 // background page validates; nothing in them runs.
 
-import { preflight, json, body, badCode, getPoll, setPoll, denyLecturer } from './_lib.js'
+import { preflight, json, body, badCode, codeFrom, getPoll, setPollIf, consumeQuota, hasLecturer, denyLecturer, vary } from './_lib.js'
 import { chatText } from './_model.js'
 
 const DEFAULT_MODEL = 'anthropic/claude-haiku-5.5'
@@ -105,19 +105,77 @@ SKIPPED: <id> = <reason>   (one line per skipped idea; leave the line out when n
 
 // --- the slide's HTML ---------------------------------------------------------------
 
-const TAG_STRIP = /<\/?(?:script|iframe|frame|frameset|object|embed|applet|link|base|meta|form|input|button|textarea|select|portal|noscript)\b[^>]*>/gi
+const TAG_STRIP = /<\/?(?:script|iframe|frame|frameset|object|embed|applet|link|base|meta|form|input|button|textarea|select|portal|noscript|foreignobject)\b[^>]*>/gi
+const URL_ATTR_RE = /\b(href|src|xlink:href|action|formaction|poster|background)\s*=\s*(?:"([^"]*)"|'([^']*)'|([^\s>]+))/gi
+const CSS_URL_RE = /url\s*\(\s*(?:"([^"]*)"|'([^']*)'|([^)]*))\s*\)/gi
+
+function decodeEntities(s) {
+  return String(s ?? '')
+    .replace(/&#x([0-9a-f]+);?/gi, (_, hex) => {
+      const cp = parseInt(hex, 16)
+      return Number.isFinite(cp) && cp >= 0 && cp <= 0x10ffff ? String.fromCodePoint(cp) : ''
+    })
+    .replace(/&#(\d+);?/g, (_, dec) => {
+      const cp = parseInt(dec, 10)
+      return Number.isFinite(cp) && cp >= 0 && cp <= 0x10ffff ? String.fromCodePoint(cp) : ''
+    })
+    .replace(/&colon;?/gi, ':')
+    .replace(/&tab;?/gi, '\t')
+    .replace(/&newline;?/gi, '\n')
+    .replace(/&amp;?/gi, '&')
+}
+
+function decodeCssEscapes(s) {
+  return String(s ?? '').replace(/\\([0-9a-f]{1,6}\s?|[^0-9a-f\n])/gi, (_, g) => {
+    if (/^[0-9a-f]/i.test(g)) {
+      const cp = parseInt(g.trim(), 16)
+      return Number.isFinite(cp) && cp >= 0 && cp <= 0x10ffff ? String.fromCodePoint(cp) : ''
+    }
+    return g
+  })
+}
+
+function isBlockedUrl(raw, { css = false } = {}) {
+  let v = decodeEntities(raw)
+  if (css) v = decodeCssEscapes(v)
+  v = v.replace(/[\x00-\x20\x7f]+/g, '').toLowerCase()
+  return /^(?:javascript:|vbscript:|data:|https?:|\/\/)/.test(v)
+}
 
 /** HTML that cannot run, load or navigate anything. The figure also puts it
  *  under a CSP; this is the second lock, and keeps the stored copy clean. */
 export function sanitize(html) {
   let s = String(html ?? '')
-  s = s.replace(/<script\b[\s\S]*?<\/script\s*>/gi, '')
+  for (let pass = 0; pass < 10; pass++) {
+    const prev = s
+    // Strip paired dangerous blocks (and nested variants like <scr<script></script>ipt>) to fixed point first
+    // so their inner text is removed before single-tag stripping runs.
+    let blockPrev
+    do {
+      blockPrev = s
+      s = s.replace(/<script\b[\s\S]*?<\/script\s*>/gi, '')
+      s = s.replace(/<noscript\b[\s\S]*?<\/noscript\s*>/gi, '')
+      s = s.replace(/<foreignobject\b[\s\S]*?<\/foreignobject\s*>/gi, '')
+    } while (s !== blockPrev)
+    s = s.replace(TAG_STRIP, '')
+    s = s.replace(/<([a-z][a-z0-9:-]*)((?:[\s/][^>]*)?)(>|$)/gi, (full, tag, attrs, end) => {
+      if (!attrs) return full
+      let a = attrs
+      a = a.replace(/(?:[\s/]+|(?<=["']))on[a-z]+\s*=\s*(?:"[^"]*"|'[^']*'|[^\s>]+)/gi, '')
+      a = a.replace(URL_ATTR_RE, (m, name, dq, sq, bare) => {
+        const val = dq ?? sq ?? bare ?? ''
+        return isBlockedUrl(val) ? `${name}=""` : m
+      })
+      return `<${tag}${a}${end}`
+    })
+    s = s.replace(/@import[^;]*;?/gi, '')
+    s = s.replace(CSS_URL_RE, (m, dq, sq, bare) => {
+      const val = dq ?? sq ?? bare ?? ''
+      return isBlockedUrl(val, { css: true }) ? 'none' : m
+    })
+    if (s === prev) break
+  }
   s = s.replace(/<script\b[\s\S]*$/i, '')
-  s = s.replace(/<noscript\b[\s\S]*?<\/noscript\s*>/gi, '')
-  s = s.replace(TAG_STRIP, '')
-  s = s.replace(/\son[a-z]+\s*=\s*("[^"]*"|'[^']*'|[^\s>]+)/gi, '')
-  s = s.replace(/(href|src|xlink:href|action|formaction)\s*=\s*("\s*javascript:[^"]*"|'\s*javascript:[^']*'|javascript:[^\s>]+)/gi, '$1=""')
-  s = s.replace(/@import[^;]*;?/gi, '')
   return s.trim()
 }
 
@@ -266,7 +324,19 @@ export function stepBack(st, why = '', dropVer = 0) {
   return { ver: prev.ver, html: prev.html, hist: st.hist.slice(0, -1), log, done: st.done || [] }
 }
 
-const save = (code, st) => setPoll(code, { remixJson: JSON.stringify(st), remixAt: new Date().toISOString() })
+/** Public GET /api/remix redacts `name` and `idea` so skipped/rejected student
+ *  submissions are not broadcast to every phone; lecturers receive the full log. */
+export function publicLog(log, lecturer = false) {
+  return (Array.isArray(log) ? log : []).slice(-30).map((e) => (
+    lecturer
+      ? { iid: e.iid, name: e.name, idea: e.idea, ok: e.ok, why: e.why, ver: e.ver }
+      : { iid: e.iid, ok: e.ok, why: e.why, ver: e.ver }
+  ))
+}
+
+const saveIf = (code, expectedRaw, st) => setPollIf(code, 'remixJson', expectedRaw, {
+  remixJson: JSON.stringify(st), remixAt: new Date().toISOString(),
+})
 const view = (st) => ({ ver: st.ver, html: st.html })
 
 export default async function handler(req, res) {
@@ -278,28 +348,33 @@ export default async function handler(req, res) {
     try {
       const poll = await getPoll(code)
       const st = readState(poll)
+      const lecturer = hasLecturer(req)
       res.setHeader('cache-control', 'no-store')
+      res.setHeader('vary', vary('x-tessera-lecturer'))
       if (!st) return json(res, 200, { code, ver: 0, html: '', log: [], at: '' })
       const known = Number(req.query?.v)
-      const log = st.log.slice(-30).map(({ iid, name, idea, ok, why, ver }) => ({ iid, name, idea, ok, why, ver }))
+      const log = publicLog(st.log, lecturer)
       // A phone that already has this version gets the log only.
       const out = { code, ver: st.ver, html: known === st.ver ? '' : st.html, same: known === st.ver, log, at: poll.remixAt || '' }
       if (req.query?.done) out.done = st.done
       if (req.query?.hist) out.hist = history(st)
       return json(res, 200, out)
     } catch (e) {
-      return json(res, 502, { error: String(e?.message ?? e) })
+      console.error('remix GET:', e)
+      return json(res, 502, { error: 'could not read slide state' })
     }
   }
 
   if (req.method !== 'POST') return json(res, 405, { error: 'method not allowed' })
   if (denyLecturer(req, res)) return
   const b = body(req)
-  const code = String(b.code ?? '').trim().toLowerCase()
+  const { mismatch, code } = codeFrom(req, b)
+  if (mismatch) return json(res, 400, { error: 'code mismatch' })
   if (badCode(code)) return json(res, 400, { error: 'bad code' })
 
   try {
     const poll = await getPoll(code)
+    const rawRemix = poll?.remixJson ?? ''
     const st = readState(poll)
 
     if (b.op === 'seed') {
@@ -311,7 +386,7 @@ export default async function handler(req, res) {
       const next = st
         ? { ver: st.ver + 1, html, hist: keepHist([...st.hist, { ver: st.ver, html: st.html }]), log: st.log, done: st.done }
         : { ver: 1, html, hist: [], log: [], done: [] }
-      await save(code, next)
+      if (!(await saveIf(code, rawRemix, next))) return json(res, 409, { error: 'slide changed concurrently — try again' })
       return json(res, 200, view(next))
     }
 
@@ -322,7 +397,7 @@ export default async function handler(req, res) {
         ? stepBack(st, str(b.why, 120) || 'it would leave the slide blank', Number(b.ver) || st.ver)
         : stepBack(st)
       if (!next) return json(res, 200, view(st))
-      await save(code, next)
+      if (!(await saveIf(code, rawRemix, next))) return json(res, 409, { error: 'slide changed concurrently — try again' })
       return json(res, 200, view(next))
     }
 
@@ -334,16 +409,16 @@ export default async function handler(req, res) {
       const fresh = ideas.filter((i) => !done.has(i.iid))
       if (!fresh.length) return json(res, 200, { ...view(st), applied: [], skipped: [], dup: true })
       const day = new Date().toISOString().slice(0, 10)
-      const used = poll.remixDay === day ? Number(poll.remixCount) || 0 : 0
-      if (used >= MAX_PER_DAY()) return json(res, 429, { error: 'The slide has changed enough for today.' })
-      await setPoll(code, { remixDay: day, remixCount: used + 1 })
+      const q = await consumeQuota(code, 'remixDay', 'remixCount', day, MAX_PER_DAY())
+      if (!q?.ok) return json(res, 429, { error: 'The slide has changed enough for today.' })
       const { state, reply } = await applyBatch(st, fresh, openRouter, new Date().toISOString(), str(b.background, MAX_BACKGROUND))
-      await save(code, state)
+      if (!(await saveIf(code, rawRemix, state))) return json(res, 409, { error: 'slide changed while editing — try again' })
       return json(res, 200, reply)
     }
 
     return json(res, 400, { error: 'unknown op' })
   } catch (e) {
-    return json(res, 502, { error: String(e?.message ?? e) })
+    console.error('remix POST:', e)
+    return json(res, 502, { error: 'could not update slide' })
   }
 }

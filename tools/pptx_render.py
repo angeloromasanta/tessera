@@ -28,7 +28,10 @@ from pptx import Presentation
 A = "http://schemas.openxmlformats.org/drawingml/2006/main"
 SS = 2  # supersample, downscaled on save
 
-FONTS = ("/System/Library/Fonts/Supplemental/Arial Bold.ttf",
+FONTS = (r"C:\Windows\Fonts\arialbd.ttf",
+         r"C:\Windows\Fonts\arial.ttf",
+         r"C:\Windows\Fonts\segoeui.ttf",
+         "/System/Library/Fonts/Supplemental/Arial Bold.ttf",
          "/System/Library/Fonts/Supplemental/Arial.ttf",
          "/System/Library/Fonts/Helvetica.ttc",
          "/usr/share/fonts/truetype/dejavu/DejaVuSans.ttf")
@@ -198,11 +201,11 @@ def draw_shape(img, shape, theme, sx, sy):
         rgba = (r, g, b, int(alpha * 255))
     if rgba and alpha < 0.999:
         layer = Image.new("RGBA", img.size, (0, 0, 0, 0))
-        d = ImageDraw.Draw(layer, "RGBA")
-        _draw_geom(d, shape, box, rgba, stroke, sw)
+        ld = ImageDraw.Draw(layer, "RGBA")
+        _draw_geom(ld, shape, box, rgba, stroke, sw)
         img.alpha_composite(layer)
-        return
-    _draw_geom(d, shape, box, rgba, stroke, sw)
+    else:
+        _draw_geom(d, shape, box, rgba, stroke, sw)
 
     if shape.has_text_frame and shape.text_frame.text.strip():
         size = 18
@@ -213,14 +216,15 @@ def draw_shape(img, shape, theme, sx, sy):
                     break
             break
         f = font(max(8, int(size * 96 / 72 * SS)))
+        fs = getattr(f, "size", 12)
         lines = [ln for ln in shape.text_frame.text.split("\n") if ln.strip()]
-        total = len(lines) * f.size * 1.25
+        total = len(lines) * fs * 1.25
         ty = (box[1] + box[3]) / 2 - total / 2
         for ln in lines:
             bb = d.textbbox((0, 0), ln, font=f)
             d.text(((box[0] + box[2]) / 2 - (bb[2] - bb[0]) / 2, ty), ln,
                    font=f, fill="#111111")
-            ty += f.size * 1.25
+            ty += fs * 1.25
 
 
 def walk(img, shapes, theme, sx, sy, keep=None):

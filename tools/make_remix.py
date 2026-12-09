@@ -150,9 +150,32 @@ def small_jpeg(data_uri, width=480):
     return "data:image/jpeg;base64," + base64.b64encode(buf.getvalue()).decode()
 
 
-def fonts_css(font):
-    lab = (HERE / "lab.html").read_text(encoding="utf-8")
-    manrope = re.search(r"@font-face\{font-family:Manrope;[^}]*\}", lab).group(0)
+def _ls_ids(out: str) -> set[str]:
+    return {parts[1] for ln in out.splitlines()[1:] if len(parts := ln.split()) >= 2}
+
+
+def _existing_codes(deck: pathlib.Path | None) -> set[str]:
+    if not deck or not deck.is_file():
+        return set()
+    doc = deckio.load(deck)
+    return {e["code"] for s in doc.get("slides", []) for e in s.get("elements", [])
+            if e.get("type") == "poll" and e.get("code")}
+
+
+def fonts_css(font, deck=None):
+    src = pathlib.Path(deck) if deck else config.template()
+    manrope = ""
+    if src and src.is_file():
+        doc = deckio.load(src)
+        assets = doc.get("assets", {})
+        fonts = sorted((f for f in doc.get("fonts", []) if f.get("family") == "Manrope"
+                        and assets.get(f.get("asset"))), key=lambda f: "latin-ext" in f["asset"])
+        if fonts:
+            manrope = f"@font-face{{font-family:Manrope;font-weight:400 800;src:url({assets[fonts[0]['asset']]})}}"
+    if not manrope:
+        lab = (HERE / "lab.html").read_text(encoding="utf-8")
+        m = re.search(r"@font-face\{font-family:Manrope;[^}]*\}", lab)
+        manrope = m.group(0) if m else ""
     if not font:
         return manrope
     family, uri = font
@@ -216,7 +239,7 @@ def main():
     fig.write_text(deckio.recolor(fill("remix.html", {"seed": seed, "base": base, "background": background,
                                        "lock": lock, "logos": logos,
                                        "sample": {"in": 47, "ideas": 23, "versions": 7}},
-                        fonts_css(font), font[0] if font else None), a.deck),
+                        fonts_css(font, a.deck), font[0] if font else None), a.deck),
                    encoding="utf-8", newline="\n")
     ptext = (HERE / "remix-phone.html").read_text(encoding="utf-8")
     eyebrow = cfg.get("eyebrow") or a.course
@@ -248,8 +271,8 @@ def main():
     run(TOOLS / "slide.py", "asset", deck, f"page-remix-{rid}", fig)
     run(TOOLS / "slide.py", "asset", deck, f"img-remix-{rid}", poster)
     run(TOOLS / "slide.py", "asset", deck, f"activity-remix-{rid}", phone)
-    have = run(TOOLS / "slide.py", "ls", deck)
-    if not re.search(rf"(?<![\w-]){re.escape(sid)}(?![\w-])", have):
+    have_ids = _ls_ids(run(TOOLS / "slide.py", "ls", deck))
+    if sid not in have_ids:
         run(TOOLS / "slide.py", "new", deck, "--layout", content_layout(deck), "--id", sid, "--name", "Interactive title")
     run(TOOLS / "slide.py", "pull", deck, sid)
     work = deck.parent / "build" / "work" / f"{sid}.json"
@@ -257,7 +280,7 @@ def main():
     old = next((e for e in slide["elements"] if e.get("type") == "poll"), None)
     if old and not str(old.get("question", "")).startswith(QUESTION):
         sys.exit(f"{sid} already has a poll that is not an interactive title ({old.get('id')}); not touching it")
-    code = old["code"] if old else "".join(random.choice(ALPHABET) for _ in range(6))
+    code = old["code"] if old else deckio.mint_poll_code(_existing_codes(deck))
     poll = {"id": old["id"] if old else POLL_ID, "type": "poll", "x": 72, "y": 160, "w": 400, "h": 400, "rotation": 0,
             "opacity": 0, "question": f"{QUESTION}: check in and improve this slide", "code": code, "fontSize": 38,
             "color": deckio.ink(deck), "kind": "activity", "activityAsset": f"activity-remix-{rid}"}

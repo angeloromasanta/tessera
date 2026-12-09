@@ -4,7 +4,7 @@
 // editor canvas, sidebar thumbnails, and Reveal.js sections.
 
 import type { TesseraDoc, EmbedElement, PollElement, ShapeElement, Slide, SlideElement, SvgElement, TableElement } from './model'
-import { isLoopbackUrl, lecturerKey, morphKey, pollHost, pollJoinCode, precedingPoll, ratingScale, ratingStats, tallyChoices } from './model'
+import { injectHtmlPreamble, isLoopbackUrl, lecturerKey, morphKey, pollHost, pollJoinCode, precedingPoll, ratingScale, ratingStats, tallyChoices } from './model'
 import { chartSnapshotSvg } from './charts'
 // The renderer is otherwise string-free — the document supplies its own words.
 // The one exception is an EDITOR-ONLY prompt for an option the author hasn't
@@ -93,7 +93,7 @@ function svgMarkup(el: SvgElement, doc: TesseraDoc): string {
 /** The page an embed should load, inline HTML winning over a remote URL. */
 function embedMarkup(el: EmbedElement, doc: TesseraDoc, editable = false): string {
   const html = (el.asset ? doc.assets?.[el.asset] : el.html) ?? ''
-  return html ? embedPreamble(doc, el, editable, GAME_META.test(html)) + html : ''
+  return html ? injectHtmlPreamble(html, embedPreamble(doc, el, editable, GAME_META.test(html))) : ''
 }
 
 // A page that opts into the game layer (docs/game.md) with
@@ -483,11 +483,19 @@ function embedIsThirdParty(el: EmbedElement): boolean {
  * all render a blank rectangle under an opaque origin. Inline pages, relative
  * URLs and same-origin URLs are refused exactly as before.
  */
+const SAFE_SANDBOX_TOKENS = new Set([
+  'allow-forms', 'allow-popups', 'allow-downloads',
+  'allow-pointer-lock', 'allow-presentation', 'allow-modals',
+])
+
 export function embedSandbox(el: EmbedElement): string {
-  const asked = el.sandbox ?? []
-  const extra = asked.filter(t => t !== 'allow-same-origin')
+  const asked = (el.sandbox ?? []).map((t) => String(t).trim().toLowerCase())
+  const extra = new Set<string>()
+  for (const tok of asked) {
+    if (SAFE_SANDBOX_TOKENS.has(tok)) extra.add(tok)
+  }
   if (asked.includes('allow-same-origin') && embedIsThirdParty(el)) {
-    extra.push('allow-same-origin')
+    extra.add('allow-same-origin')
   }
   return ['allow-scripts', ...extra].join(' ')
 }
@@ -825,6 +833,59 @@ export function resolveMath(html: string): string {
 const ALLOWED_TAGS = new Set(['B', 'I', 'U', 'BR', 'SPAN', 'DIV', 'P', 'STRONG', 'EM', 'S', 'CODE', 'MARK', 'A'])
 
 /** Keep pasted/edited rich text down to a safe inline subset. */
+const FORBIDDEN_SVG_TAGS = new Set(['script', 'foreignobject', 'iframe', 'object', 'embed'])
+const UNSAFE_SVG_URI = /^(?:javascript|vbscript|data):/i
+
+/** Parse and sanitize SVG markup via DOMParser before mounting into the live DOM. */
+function sanitizeSvg(markup: string, scope: string): SVGSVGElement | null {
+  if (!markup.trim()) return null
+  const parser = new DOMParser()
+  let parsed = parser.parseFromString(markup, 'image/svg+xml')
+  let root: Element | null = parsed.querySelector('parsererror') ? null : parsed.documentElement
+  if (!root || root.localName.toLowerCase() !== 'svg') {
+    parsed = parser.parseFromString(markup, 'text/html')
+    root = parsed.querySelector('svg')
+  }
+  if (!root) return null
+  const stripAttrs = (el: Element, tag: string) => {
+    for (const attr of Array.from(el.attributes)) {
+      const name = attr.name.toLowerCase()
+      const local = attr.localName.toLowerCase()
+      if (name.startsWith('on')) {
+        el.removeAttribute(attr.name)
+        continue
+      }
+      if (local === 'href' || name === 'href' || name === 'xlink:href') {
+        const norm = attr.value.replace(/[\u0000-\u0020]+/g, '')
+        if (UNSAFE_SVG_URI.test(norm) || (tag === 'use' && !norm.startsWith('#'))) {
+          el.removeAttribute(attr.name)
+        }
+      }
+    }
+  }
+  const walk = (el: Element) => {
+    for (const child of Array.from(el.children)) {
+      const tag = child.localName.toLowerCase()
+      if (FORBIDDEN_SVG_TAGS.has(tag)) {
+        child.remove()
+        continue
+      }
+      if ((tag === 'animate' || tag === 'set') && /^(?:on|href|xlink:href)/i.test((child.getAttribute('attributeName') ?? '').trim())) {
+        child.remove()
+        continue
+      }
+      if (tag === 'style' && child.textContent) {
+        child.textContent = scopeCss(child.textContent, scope)
+      }
+      stripAttrs(child, tag)
+      walk(child)
+    }
+  }
+  stripAttrs(root, 'svg')
+  walk(root)
+  return document.importNode(root, true) as unknown as SVGSVGElement
+}
+
 export function sanitizeHtml(html: string): string {
   const tpl = document.createElement('template')
   tpl.innerHTML = html
@@ -995,15 +1056,32 @@ const VALIGN: Record<string, string> = { top: 'flex-start', middle: 'center', bo
  * `<mark><b>…</b></mark>` the same tag filled. The input is sanitizer output,
  * so these tags carry no attributes and match exactly.
  */
+const escapeAttr = (s: string): string =>
+  String(s).replace(/&/g, '&amp;').replace(/"/g, '&quot;').replace(/</g, '&lt;').replace(/>/g, '&gt;')
+
+const safeCssVal = (v: unknown, fallback = ''): string => {
+  const s = String(v ?? '').trim()
+  if (!s || /[;"'<>\\{}\n\r]|url\s*\(|expression\s*\(/i.test(s)) return fallback
+  return escapeAttr(s)
+}
+
+const safeNum = (v: unknown, fallback = 0): number => {
+  const n = Number(v)
+  return Number.isFinite(n) ? n : fallback
+}
+
+const SAFE_ALIGNS = new Set(['left', 'center', 'right', 'justify', 'start', 'end'])
+
 function cellChips(html: string, accent: string): string {
   if (html.indexOf('<code>') < 0 && html.indexOf('<mark>') < 0) return html
+  const safeAccent = safeCssVal(accent, '#0f6b73')
   const tag = 'display:inline-block;padding:0.12em 0.6em;border-radius:4px;' +
     'font-size:0.8em;font-weight:600;line-height:1.45;'
   return html
     .replace(/<mark>(?=\s*<(?:b|strong)>)/g,
-      `<mark style="${tag}background:${accent};color:#FFFFFF;">`)
+      `<mark style="${tag}background:${safeAccent};color:#FFFFFF;">`)
     .replace(/<mark>/g,
-      `<mark style="${tag}background:color-mix(in srgb, ${accent} 12%, #FFFFFF);color:${accent};">`)
+      `<mark style="${tag}background:color-mix(in srgb, ${safeAccent} 12%, #FFFFFF);color:${safeAccent};">`)
     .replace(/<code>/g,
       '<code style="font-family:ui-monospace,SFMono-Regular,Menlo,Consolas,monospace;' +
       'font-size:0.88em;padding:0.14em 0.45em;border-radius:4px;' +
@@ -1018,23 +1096,28 @@ function cellChips(html: string, accent: string): string {
  */
 export function renderTableHtml(el: TableElement, doc: TesseraDoc): string {
   const st = el.style
-  const esc = (s: string) => s.replace(/"/g, '&quot;')
   const totalW = el.columns.reduce((s, c) => s + (c.w || 0), 0) || 1
   const cols = el.columns
     .map((c) => `<col style="width:${(((c.w || 0) / totalW) * 100).toFixed(4)}%">`)
     .join('')
-  const font = esc(st.fontFamily || doc.theme.fontFamily)
-  const line = st.borderWidth ? `${st.borderWidth}px solid ${st.borderColor}` : ''
+  const font = escapeAttr((st.fontFamily || doc.theme.fontFamily || '').replace(/[;<>\\{}\r\n]/g, ''))
+  const bw = safeNum(st.borderWidth, 0)
+  const bColor = safeCssVal(st.borderColor, 'transparent')
+  const line = bw ? `${bw}px solid ${bColor}` : ''
   const rowsOnly = st.rules === 'rows'
   const last = el.rows.length - 1
+  const padY = safeNum(st.cellPadY, 0)
+  const padX = safeNum(st.cellPadX, 0)
+  const headerRuleColor = safeCssVal(st.headerRule)
+  const zebraColor = safeCssVal(st.zebra)
   const rowsHtml = el.rows
     .map((row, r) => {
       const isHeader = el.header && r === 0
       const bodyIndex = el.header ? r - 1 : r
-      const stripe = !isHeader && st.zebra && bodyIndex % 2 === 1 ? st.zebra : ''
+      const stripe = !isHeader && zebraColor && bodyIndex % 2 === 1 ? zebraColor : ''
       // `rows`: one hairline between rows and nothing else. `grid`: every
       // cell boxed. Either way a headerRule replaces the line under row 0.
-      const under = isHeader && st.headerRule ? `2px solid ${st.headerRule}`
+      const under = isHeader && headerRuleColor ? `2px solid ${headerRuleColor}`
         : rowsOnly ? (r < last ? line : '') : ''
       const border = rowsOnly
         ? `border:0;${under ? `border-bottom:${under};` : ''}`
@@ -1043,12 +1126,12 @@ export function renderTableHtml(el: TableElement, doc: TesseraDoc): string {
         ? 'text-transform:uppercase;letter-spacing:0.08em;font-size:0.78em;' : ''
       const cells = row.cells
         .map((cell, c) => {
-          const align = cell.align || 'left'
-          const bg = cell.bg || (isHeader ? st.headerBg : stripe || 'transparent')
-          const color = cell.color || (isHeader ? st.headerColor : st.color)
+          const align = cell.align && SAFE_ALIGNS.has(cell.align) ? cell.align : 'left'
+          const bg = safeCssVal(cell.bg || (isHeader ? st.headerBg : stripe || 'transparent'), 'transparent')
+          const color = safeCssVal(cell.color || (isHeader ? st.headerColor : st.color), 'inherit')
           const weight = isHeader ? (st.headerCaps ? 600 : 700) : cell.bold ? 700 : 400
           return (
-            `<td data-r="${r}" data-c="${c}" style="${border}padding:${st.cellPadY}px ${st.cellPadX}px;` +
+            `<td data-r="${r}" data-c="${c}" style="${border}padding:${padY}px ${padX}px;` +
             `text-align:${align};vertical-align:middle;color:${color};background:${bg};${caps}` +
             `font-weight:${weight};overflow:hidden;word-break:break-word;">` +
             // dir="auto" per cell for the same reason text elements carry it:
@@ -1062,11 +1145,13 @@ export function renderTableHtml(el: TableElement, doc: TesseraDoc): string {
       return `<tr data-r="${r}">${cells}</tr>`
     })
     .join('')
-  const radius = st.radius ? `border-radius:${st.radius}px;overflow:hidden;` : ''
+  const rad = safeNum(st.radius, 0)
+  const radius = rad ? `border-radius:${rad}px;overflow:hidden;` : ''
+  const fontSize = safeNum(st.fontSize, 16)
   return (
     `<div class="tessera-table-wrap" style="width:100%;height:100%;${radius}">` +
     `<table class="tessera-table" style="width:100%;height:100%;border-collapse:collapse;` +
-    `table-layout:fixed;font-family:${font};font-size:${st.fontSize}px;line-height:1.3;">` +
+    `table-layout:fixed;font-family:${font};font-size:${fontSize}px;line-height:1.3;">` +
     `<colgroup>${cols}</colgroup>${rowsHtml}</table></div>`
   )
 }
@@ -1352,7 +1437,7 @@ export function renderPollAsk(
       if (opts.hidePlaceholders) return null
       const li = document.createElement('li')
       li.style.cssText = 'opacity:.42'
-      li.textContent = t('Add questions in the panel')
+      li.textContent = t('No questions yet')
       wrap.appendChild(li)
       return wrap
     }
@@ -1618,17 +1703,18 @@ export function renderElement(el: SlideElement, doc: TesseraDoc, opts: RenderOpt
         node.appendChild(img)
         break
       }
-      node.innerHTML = markup
-      const svg = node.querySelector('svg')
+      const scope = `[data-el-id="${CSS.escape(el.id)}"]`
+      const svg = sanitizeSvg(markup, scope)
       if (svg) {
         svg.style.width = '100%'
         svg.style.height = '100%'
         svg.style.display = 'block'
         if (el.css) {
           const style = document.createElementNS(SVG_NS, 'style')
-          style.textContent = scopeCss(el.css, `[data-el-id="${CSS.escape(el.id)}"]`)
+          style.textContent = scopeCss(el.css, scope)
           svg.prepend(style)
         }
+        node.appendChild(svg)
       }
       break
     }

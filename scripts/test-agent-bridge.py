@@ -201,6 +201,57 @@ class Tests(unittest.TestCase):
         self.assertEqual(replies[0], {"doc": {"big": "x"}})
         self.assertEqual(self.bridge.commands, {})
 
+    def test_claim_requires_matching_docid_and_is_uniform_on_failure(self):
+        unpaired = Path(self.temp.name) / "fresh.html"
+        unpaired.write_text(self.deck({"format": "tessera/slides", "docId": "secret-uuid-123", "slides": []}),
+                            encoding="utf-8")
+        url = unpaired.resolve().as_uri()
+        # Wrong docId, missing docId, missing file, non-deck file -> uniform PermissionError("claim refused")
+        # and none of them mutate connection.json.
+        non_deck = Path(self.temp.name) / "plain.html"
+        non_deck.write_text("<html><body>hello</body></html>", encoding="utf-8")
+        no_id = Path(self.temp.name) / "noid.html"
+        no_id.write_text(self.deck({"format": "tessera/slides", "slides": []}), encoding="utf-8")
+        for body in [
+            {"file": url},
+            {"file": url, "docId": "wrong"},
+            {"file": (Path(self.temp.name) / "missing.html").as_uri(), "docId": "secret-uuid-123"},
+            {"file": non_deck.resolve().as_uri(), "docId": "secret-uuid-123"},
+            {"file": no_id.resolve().as_uri(), "docId": "secret-uuid-123"},
+        ]:
+            with self.assertRaises(PermissionError) as ctx:
+                self.bridge.handle("/claim", body, "", "null")
+            self.assertEqual(str(ctx.exception), "claim refused")
+        self.assertNotIn(url, self.bridge.config["files"])
+        # Matching docId succeeds (including Windows lowercase drive letter variant if applicable)
+        alt_url = url
+        if len(url) > 10 and url.startswith("file:///") and url[9] == ":":
+            alt_url = "file:///" + url[8].lower() + url[9:]
+        claimed = self.bridge.handle("/claim", {"file": alt_url, "docId": "secret-uuid-123"}, "", "null")
+        self.assertEqual(claimed["file"], url)
+        self.assertTrue(claimed["token"])
+        self.assertIn(url, self.bridge.config["files"])
+
+    def test_save_rejects_bad_docid_before_conflict_and_rejects_raw_lt_or_bad_json(self):
+        loaded = {"format": "tessera/slides", "docId": "doc", "slides": [{"id": "a", "notes": "0"}]}
+        self.file.write_text(self.deck(loaded), encoding="utf-8")
+        # Empty docId refused
+        with self.assertRaises(ValueError):
+            self.save(loaded, "0" * 64, doc_id="")
+        # Wrong docId refused with ValueError (NOT Conflict leaking disk body)
+        with self.assertRaises(ValueError):
+            self.save({**loaded, "docId": "other"}, "0" * 64, doc_id="other")
+        # Raw '<' refused
+        bad_lt = f'{b.DOC_OPEN}\n{{"docId":"doc","x":"<b>"}}\n</script>'
+        with self.assertRaises(ValueError):
+            self.bridge.handle("/save", {"file": self.pair["file"], "docId": "doc", "html": bad_lt},
+                               self.pair["token"], "null")
+        # Invalid JSON refused
+        bad_json = f'{b.DOC_OPEN}\n{{not json\n</script>'
+        with self.assertRaises(ValueError):
+            self.bridge.handle("/save", {"file": self.pair["file"], "docId": "doc", "html": bad_json},
+                               self.pair["token"], "null")
+
     def test_authoring_tools_refuse_guarded_disk_writes(self):
         tools = Path(__file__).resolve().parents[1] / "tools"
         if not (tools / "md_to_deck.py").is_file():

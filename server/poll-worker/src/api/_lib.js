@@ -29,12 +29,36 @@ export function vary(...names) {
   return [...names, ...LEGACY_HEADER_NAMES.filter((old) => names.includes(LEGACY_HEADERS[old]))].join(', ')
 }
 
+/** Validated PUBLIC_ORIGIN (http(s) origin without trailing slash), or ''. */
+export function configuredOrigin() {
+  const raw = String(process.env.PUBLIC_ORIGIN ?? '').trim().replace(/\/+$/, '')
+  if (!raw) return ''
+  try {
+    const u = new URL(raw)
+    return u.protocol === 'http:' || u.protocol === 'https:' ? `${u.protocol}//${u.host}` : ''
+  } catch {
+    return ''
+  }
+}
+
+/** Where this deployment answers: prefers validated PUBLIC_ORIGIN, else the
+ *  request's own forwarded proto/host (overwritten by adapter.js from request.url). */
+export function originOf(req) {
+  const configured = configuredOrigin()
+  if (configured) return configured
+  const rawProto = String(req?.headers?.['x-forwarded-proto'] ?? 'https').split(',')[0].trim().toLowerCase()
+  const proto = rawProto === 'http' || rawProto === 'https' ? rawProto : 'https'
+  const host = String(req?.headers?.['x-forwarded-host'] ?? req?.headers?.host ?? '').split(',')[0].trim()
+  return host ? `${proto}://${host}` : ''
+}
+
 /** The attribution headers every OpenRouter call carries: `x-title` names the
  *  feature in the OpenRouter dashboard; `http-referer` is this deployment's
  *  public address when PUBLIC_ORIGIN is set (optional for OpenRouter). */
 export function appHeaders(feature) {
   const h = { 'x-title': `tessera ${feature}` }
-  if (process.env.PUBLIC_ORIGIN) h['http-referer'] = process.env.PUBLIC_ORIGIN.replace(/\/+$/, '')
+  const origin = configuredOrigin()
+  if (origin) h['http-referer'] = origin
   return h
 }
 
@@ -115,6 +139,10 @@ export const UPLOAD_TYPES = ['image/jpeg', 'image/png', 'image/webp', 'image/gif
  *  student's page never runs with this service's origin. */
 export const MAX_DOC_BYTES = 1800 * 1024
 export const DOC_TYPES = ['application/pdf', 'text/html', 'text/markdown', 'text/plain']
+/** Total blob bytes allowed in one poll's Durable Object (50 MB). */
+export const MAX_DO_BLOB_BYTES = 50 * 1024 * 1024
+/** Valid OpenRouter model slug. */
+export const MODEL_RE = /^[A-Za-z0-9._/:-]{1,100}$/
 /** Minimum gap between summarize calls for one poll. Each call spends real
  *  money at the model provider; a double-click must not spend it twice. */
 export const SUMMARIZE_COOLDOWN_MS = 10_000
@@ -158,6 +186,22 @@ export function badCode(code) {
 
 export function badSession(code) {
   return typeof code !== 'string' || !(SESSION_RE.test(code) || CODE_RE.test(code))
+}
+
+/** Resolve a poll code from body `code` and/or query `?c=`, rejecting mismatches. */
+export function codeFrom(req, b) {
+  const q = String(req?.query?.c ?? '').trim().toLowerCase()
+  const bc = b?.code !== undefined && b?.code !== null ? String(b.code).trim().toLowerCase() : ''
+  if (q && bc && q !== bc) return { mismatch: true, code: '' }
+  return { mismatch: false, code: bc || q }
+}
+
+/** Resolve a session code from body `s` and/or query `?s=`, rejecting mismatches. */
+export function sessionFrom(req, b) {
+  const q = String(req?.query?.s ?? '').trim().toLowerCase()
+  const bs = b?.s !== undefined && b?.s !== null ? String(b.s).trim().toLowerCase() : ''
+  if (q && bs && q !== bs) return { mismatch: true, code: '' }
+  return { mismatch: false, code: bs || q }
 }
 
 // --- the lecturer key ---------------------------------------------------------
@@ -205,16 +249,15 @@ export function lecturerRequired() {
  * fails closed (see above).
  *
  * The key travels in a header so it never lands in a URL (and therefore never
- * in a proxy log or a browser history); `?pass=` is accepted as well because
- * DELETE from a terminal is how a bucket usually gets cleared.
+ * in a proxy log or a browser history); `?pass=` is accepted ONLY on DELETE
+ * requests (where a bucket is occasionally cleared from a terminal).
  */
 export function hasLecturer(req) {
   const want = process.env.LECTURER_PASSWORD
   if (!want) return false
-  const got =
-    req.headers['x-tessera-lecturer'] ??
-    (typeof req.query?.pass === 'string' ? req.query.pass : '') ??
-    ''
+  const fromHeader = req.headers?.['x-tessera-lecturer']
+  const fromQuery = req.method === 'DELETE' && typeof req.query?.pass === 'string' ? req.query.pass : ''
+  const got = fromHeader ?? fromQuery ?? ''
   return !!got && sameSecret(got, want)
 }
 
@@ -258,15 +301,28 @@ export async function getPoll(code) { return await poll(code).pollGet() }
 /** Upsert the named fields only; undefined and null are skipped. */
 export async function setPoll(code, patch) { await poll(code).pollSet(patch) }
 
+/** Optimistic CAS on `kv[key]`. Returns true when applied. */
+export async function setPollIf(code, key, expected, patch) { return await poll(code).pollSetIf(key, expected, patch) }
+
+/** Atomically consume `amount` from a per-day quota counter on this poll. */
+export async function consumeQuota(code, dayKey, countKey, day, limit, amount = 1) {
+  return await poll(code).quotaConsume(dayKey, countKey, day, limit, amount)
+}
+
+/** Atomically claim a cooldown timestamp if at least `ms` has passed. */
+export async function claimCooldown(code, key, ms) {
+  return await poll(code).cooldownClaim(key, ms)
+}
+
 export async function addAnswer(code, text, name) { return await poll(code).answerAdd(text, name) }
+
+export async function addAnswerChecked(code, opts) { return await poll(code).answerAddChecked(opts) }
 
 /** Oldest first, so the presenter's list reads in the order people spoke. */
 export async function listAnswers(code) { return await poll(code).answersList() }
 
-/** Kept for the handlers that call it: answers are cached in the object's
- *  memory, so every read is already cheap. */
+/** Kept as an alias for handlers that read answers frequently (cached in DO memory). */
 export const listAnswersCached = listAnswers
-export function forgetAnswers() {}
 
 export async function deleteAnswers(code) { return await poll(code).answersDelete() }
 
@@ -292,6 +348,10 @@ export async function putBlob(code, bytes, mime) {
   return await poll(code).blobPut(randomId(), new Uint8Array(bytes), mime)
 }
 
+export async function putBlobChecked(code, bytes, mime, opts) {
+  return await poll(code).blobPutChecked(randomId(), new Uint8Array(bytes), mime, opts)
+}
+
 export async function getBlob(code, id) {
   if (!/^[A-Za-z0-9_-]{6,40}$/.test(String(id))) return null
   return await poll(code).blobGet(String(id))
@@ -301,6 +361,7 @@ export async function getBlob(code, id) {
 // check-and-write (a `first` move, a compare-and-set) is atomic ------------------
 
 export async function gameRead(code, opts) { return await poll(code).gameRead(opts) }
+export async function gamePlayer(code, pid) { return await poll(code).gamePlayer(pid) }
 export async function gameJoin(code, pid, name) { return await poll(code).gameJoin(pid, name) }
 export async function gameMove(code, move) { return await poll(code).gameMove(move) }
 export async function gameState(code, patch) { return await poll(code).gameState(patch) }

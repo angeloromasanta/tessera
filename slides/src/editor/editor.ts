@@ -5,9 +5,10 @@
 
 import type { Store } from '../store'
 import {
-  asTemplateFile, defaultImage, defaultText, dropDevSrc, emptySlide, forkFigureAssets, newDocId, pollConfigured, pollSessionCode, readableInk, remintPollCodes, syncLinkedChart, uid,
+  asTemplateFile, defaultImage, defaultText, dropDevSrc, emptySlide, forkFigureAssets, newDocId, parseDoc, pollConfigured, pollSessionCode, readableInk, remintDeckPollCodes, remintPollCodes, syncLinkedChart, uid,
   type ChartElement, type Slide, type SlideElement, type TableElement,
 } from '../model'
+import { injectFonts } from '../fonts'
 import { renderThumbnail } from '../render'
 import { SlideCanvas } from './canvas'
 import { AskBar, NewSlidePrompt, NotesView, RequestList, RowAsk, agentNameOf, requestOrbs } from './ask'
@@ -56,6 +57,8 @@ export class Editor {
   private presenting = false
   get isPresenting() { return this.presenting }
   private session: import('../sync/session').SyncSession | null = null
+  private agentConnected = false
+  private fontsSig = ''
   /** slide-list width (px) — user-resizable, persisted per browser */
   private panelW = Editor.PANEL_DEFAULT
   /** the thumbnail column's width in the review list once the person dragged
@@ -94,7 +97,20 @@ export class Editor {
     this.wirePaste()
     store.on('doc', () => this.syncLinkedCharts())
     store.on('doc', () => this.syncConnectors())
+    this.fontsSig = this.computeFontsSig()
+    store.on('doc', () => {
+      const next = this.computeFontsSig()
+      if (next !== this.fontsSig) {
+        this.fontsSig = next
+        injectFonts(this.store.doc)
+      }
+    })
     this.rebuildSidebar()
+  }
+
+  private computeFontsSig(): string {
+    const doc = this.store.doc
+    return JSON.stringify((doc.fonts ?? []).map((f) => [f.family, f.asset, f.weight, f.style, f.unicodeRange, doc.assets?.[f.asset]?.length ?? 0]))
   }
 
   /** wire tab-to-tab sync: remote selections and in-text presence of the
@@ -337,6 +353,7 @@ export class Editor {
     this.store.on('doc', paint)
     // the agent switch exists where an agent can connect (agent-bridge.ts)
     window.addEventListener('tessera-agent-status', ((ev: CustomEvent) => {
+      this.agentConnected = !!ev.detail.connected
       host.classList.add('has-agent')
       const label = wrap.querySelector('.ed-agent-toggle span')
       if (label) label.textContent = ev.detail.off ? t('Turn agent edits back on') : t('Pause agent edits')
@@ -577,7 +594,7 @@ export class Editor {
     // Another room: fresh answer buckets and a fresh session, or this copy
     // would steer (and pool answers with) the deck it came from.
     if (fresh) {
-      for (const slide of clone.slides) remintPollCodes(slide.elements)
+      remintDeckPollCodes(clone)
       if (clone.poll?.session) clone.poll.session = pollSessionCode()
     }
     // The copy gets its OWN FILE before this editor becomes it. The other way
@@ -587,7 +604,7 @@ export class Editor {
     // two files then shared whatever identity was saved last.
     let result: Awaited<ReturnType<typeof saveFile>>
     try {
-      result = await saveFile(JSON.parse(JSON.stringify(clone)), true)
+      result = await saveFile(clone, true)
     } catch (err) {
       console.error(err)
       this.toast(t('Save failed — see console'))
@@ -661,7 +678,7 @@ export class Editor {
     clone.docId = newDocId()
     delete clone.collab // the old live-session credentials belong to the original
     if (newPolls) {
-      for (const slide of clone.slides) remintPollCodes(slide.elements)
+      remintDeckPollCodes(clone)
       if (clone.poll?.session) clone.poll.session = pollSessionCode()
     }
     const at = this.store.currentIndex
@@ -1486,14 +1503,17 @@ export class Editor {
    */
   private noticeIfCannotWriteInPlace() {
     if (canWriteInPlace()) return
-    if (localStorage.getItem(SAVE_NOTICE_KEY) === 'seen') return
+    try { if (localStorage.getItem(SAVE_NOTICE_KEY) === 'seen') return } catch { /* storage blocked */ }
     const bar = div('ed-recover')
     const msg = document.createElement('span')
     msg.textContent = t('This browser can’t rewrite files in place. ⌘S will download an updated copy instead — your work is also kept in this browser and offered back if you reopen.')
     const ok = document.createElement('button')
     ok.className = 'ed-btn ed-btn-primary'
     ok.textContent = t('Got it')
-    ok.addEventListener('click', () => { localStorage.setItem(SAVE_NOTICE_KEY, 'seen'); bar.remove() })
+    ok.addEventListener('click', () => {
+      try { localStorage.setItem(SAVE_NOTICE_KEY, 'seen') } catch { /* storage blocked */ }
+      bar.remove()
+    })
     bar.append(msg, ok)
     document.body.appendChild(bar)
   }
@@ -1504,6 +1524,8 @@ export class Editor {
     document.querySelector('.ed-about-overlay')?.remove()
     const overlay = div('ed-about-overlay')
     const box = div('ed-about ed-version-box')
+    const close = () => { overlay.remove(); document.removeEventListener('keydown', onKey, true) }
+    const onKey = (ev: KeyboardEvent) => { if (ev.key === 'Escape') { ev.stopPropagation(); close() } }
     const h = document.createElement('h2')
     h.textContent = t('Version history')
     box.appendChild(h)
@@ -1518,16 +1540,23 @@ export class Editor {
         const rowEl = document.createElement('button')
         rowEl.className = 'ed-version-row'
         const when = new Date(v.at).toLocaleString([], { month: 'short', day: 'numeric', hour: '2-digit', minute: '2-digit' })
-        rowEl.innerHTML = `<span class="vh-when">${when}</span>` +
-          `<span class="vh-tag">${i === 0 ? t('most recent') : ''}</span>` +
-          `<span class="vh-do">${t('Restore')}</span>`
+        const whenEl = document.createElement('span')
+        whenEl.className = 'vh-when'
+        whenEl.textContent = when
+        const tagEl = document.createElement('span')
+        tagEl.className = 'vh-tag'
+        tagEl.textContent = i === 0 ? t('most recent') : ''
+        const doEl = document.createElement('span')
+        doEl.className = 'vh-do'
+        doEl.textContent = t('Restore')
+        rowEl.append(whenEl, tagEl, doEl)
         rowEl.addEventListener('click', () => {
-          try {
-            this.store.replaceDoc(JSON.parse(v.json))
-            this.canvas.render()
-            overlay.remove()
-            this.toast(t('Restored the version from {when} — ⌘Z undoes', { when }))
-          } catch { this.toast(t('That version could not be read')) }
+          const parsed = parseDoc(v.json)
+          if (!parsed) { this.toast(t('That version could not be read')); return }
+          this.store.replaceDoc(parsed)
+          this.canvas.render()
+          close()
+          this.toast(t('Restored the version from {when} — ⌘Z undoes', { when }))
         })
         list.appendChild(rowEl)
       })
@@ -1537,8 +1566,6 @@ export class Editor {
     fine.textContent = t('Versions are stored only in this browser, never in the file or online. Restoring is undoable.')
     box.appendChild(fine)
     overlay.appendChild(box)
-    const close = () => { overlay.remove(); document.removeEventListener('keydown', onKey, true) }
-    const onKey = (ev: KeyboardEvent) => { if (ev.key === 'Escape') { ev.stopPropagation(); close() } }
     overlay.addEventListener('click', (ev) => { if (ev.target === overlay) close() })
     document.addEventListener('keydown', onKey, true)
     document.body.appendChild(overlay)
@@ -1585,9 +1612,9 @@ export class Editor {
   async save(forcePicker: boolean) {
     this.canvas.commitTextEdit()
     // No handle, but the bridge writes this file (the usual case for a deck
-    // opened from disk): saving now is the autosave, run at once. Without
-    // this, ⌘S opened a Save As picker and moved the tab to whatever was picked.
-    if (!forcePicker && !hasFileHandle() && this.fileSaver && !isEncryptionActive() && !this.fileStale) {
+    // opened from disk): saving now is the autosave, run at once. Allow retry
+    // when the bridge is connected even if an earlier write set fileStale.
+    if (!forcePicker && !hasFileHandle() && this.fileSaver && !isEncryptionActive() && (!this.fileStale || this.agentConnected)) {
       clearTimeout(this.autosaveTimer)
       if (!this.store.dirty) { this.toast(t('Saved')); return }
       await this.runAutosave()
@@ -1599,25 +1626,31 @@ export class Editor {
     this.session?.stampInto(this.store.doc)
     try {
       const rev = this.revision
-      const snapshot = JSON.parse(JSON.stringify(this.fileDoc()))
-      const result = await saveFile(snapshot, forcePicker)
+      const result = await saveFile(this.fileDoc(), forcePicker)
       if (result === 'cancelled') return
       if (forcePicker && result !== 'downloaded') window.dispatchEvent(new Event('tessera-file-target-changed'))
-      const unchanged = rev === this.revision
-      this.store.setDirty(!unchanged)
-      if (!unchanged) this.scheduleAutosave()
-      // record a recovery baseline + a version checkpoint at each manual save
-      if (!isEncryptionActive()) { void putRecovery(this.store.doc); void addVersion(this.store.doc); this.lastVersionAt = Date.now() }
-      // 'downloaded' has two causes and they need different words: a browser
-      // without the File System Access API (expected, permanent) and a write
-      // this browser COULD have done but refused — a lapsed permission, a
-      // dismissed picker. Saying "this browser can't" for the second one sends
-      // people looking for a browser problem that isn't there.
-      this.toast(result !== 'downloaded'
-        ? t(unchanged ? 'Saved' : 'Changes pending save')
-        : canWriteInPlace()
+      if (result === 'downloaded') {
+        this.fileStale = true
+        this.paintSaveState()
+        if (!isEncryptionActive()) { void putRecovery(this.store.doc); void addVersion(this.store.doc); this.lastVersionAt = Date.now() }
+        // 'downloaded' has two causes and they need different words: a browser
+        // without the File System Access API (expected, permanent) and a write
+        // this browser COULD have done but refused — a lapsed permission, a
+        // dismissed picker. Saying "this browser can't" for the second one sends
+        // people looking for a browser problem that isn't there.
+        this.toast(canWriteInPlace()
           ? t('Couldn’t write that file — a copy went to Downloads instead')
           : t('This browser can’t rewrite files in place — a fresh copy went to Downloads'))
+        return
+      }
+      const unchanged = rev === this.revision
+      this.fileStale = false
+      this.store.setDirty(!unchanged)
+      if (!unchanged) this.scheduleAutosave()
+      else { this.flashSaved(); void clearRecovery(this.store.doc.docId) }
+      // record a version checkpoint at each manual save
+      if (!isEncryptionActive()) { void addVersion(this.store.doc); this.lastVersionAt = Date.now() }
+      this.toast(t(unchanged ? 'Saved' : 'Changes pending save'))
     } catch (err) {
       console.error(err)
       this.toast(t('Save failed — see console'))
@@ -1778,7 +1811,10 @@ export class Editor {
     const els = this.store.selectedElements
     if (!els.length) return
     const clones = els.map((el) => cloneElement(el))
-    this.store.commit(() => this.store.slide.elements.push(...clones))
+    this.store.commit(() => {
+      forkFigureAssets(this.store.doc, clones)
+      this.store.slide.elements.push(...clones)
+    })
     this.store.select(clones.map((c) => c.id))
   }
 
@@ -1883,7 +1919,12 @@ function btn(
 ): HTMLElement {
   const b = document.createElement('button')
   b.className = 'ed-btn'
-  b.innerHTML = label ? `${icon}<span>${label}</span>` : icon
+  if (icon) b.innerHTML = icon
+  if (label) {
+    const span = document.createElement('span')
+    span.textContent = label
+    b.appendChild(span)
+  }
   if (title) b.title = title
   b.addEventListener('click', onClick)
   return b

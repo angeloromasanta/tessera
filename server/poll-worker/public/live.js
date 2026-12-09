@@ -77,7 +77,14 @@
     var L = window.TESSERA_LEGACY, old = L && L.headers && L.headers[kind];
     return header(init, input, 'x-tessera-' + kind) || (old ? header(init, input, old) : '');
   }
-  function hasKey(init, input) { return !!named(init, input, 'lecturer'); }
+  function fnv(str) {
+    var h = 2166136261;
+    for (var i = 0; i < str.length; i++) {
+      h ^= str.charCodeAt(i);
+      h += (h << 1) + (h << 4) + (h << 7) + (h << 8) + (h << 24);
+    }
+    return (h >>> 0).toString(36);
+  }
   /** A write to a code: every channel of that code ("c=CODE", "c=CODE&ch=…")
    *  is stale now, so the next read of any of them goes to the network. */
   function bump(origin, t) {
@@ -85,6 +92,12 @@
     var key = origin + '|' + t;
     for (var k in live.topics) {
       if (k === key || k.indexOf(key + '&') === 0) live.topics[k].v++;
+    }
+    for (var ck in live.cache) {
+      var entry = live.cache[ck];
+      if (entry && entry.origin === origin && entry.t && (entry.t === t || entry.t.indexOf(t + '&') === 0)) {
+        delete live.cache[ck];
+      }
     }
   }
 
@@ -97,33 +110,71 @@
     return p.then(function (r) { bump(origin, t); return r; });
   }
 
+  var IDLE_MS = 45000;
+  function closeWs(s, idle) {
+    clearInterval(s.ping); s.ping = null;
+    clearTimeout(s.retryTimer); s.retryTimer = null;
+    clearTimeout(s.stableTimer); s.stableTimer = null;
+    s.ok = false;
+    if (idle) s.idleClosed = true;
+    if (s.ws) {
+      var ws = s.ws;
+      s.ws = null;
+      try { ws.close(); } catch (e) {}
+    }
+  }
+  if (typeof document !== 'undefined' && document.addEventListener) {
+    document.addEventListener('visibilitychange', function () {
+      if (!document.hidden) return;
+      for (var k in live.topics) closeWs(live.topics[k], true);
+    });
+  }
+
   function topic(origin, t) {
     var key = origin + '|' + t;
     var s = live.topics[key];
-    if (s) return s;
-    s = live.topics[key] = { ok: false, v: 0, fails: 0 };
-    connect(s, origin, t);
+    if (!s) s = live.topics[key] = { ok: false, v: 0, fails: 0, retry: 0, ws: null, ping: null, retryTimer: null, stableTimer: null, lastRead: 0, idleClosed: false };
+    s.lastRead = Date.now();
+    if (!s.ws && !s.retryTimer && !document.hidden) connect(s, origin, t);
     return s;
   }
   function connect(s, origin, t) {
-    if (live.noLive[origin] || typeof WebSocket === 'undefined') return;
+    if (live.noLive[origin] || typeof WebSocket === 'undefined' || s.ws || document.hidden) return;
+    s.idleClosed = false;
     var ws, opened = false;
     try { ws = new WebSocket(origin.replace(/^http/, 'ws') + '/api/live?' + t); }
     catch (e) { live.noLive[origin] = true; return; }
+    s.ws = ws;
     ws.onopen = function () {
+      if (s.ws !== ws) { try { ws.close(); } catch (e) {} return; }
       opened = true; s.ok = true; s.fails = 0; s.v++;
-      s.ping = setInterval(function () { try { ws.send('ping'); } catch (e) {} }, 25000);
+      clearTimeout(s.stableTimer);
+      s.stableTimer = setTimeout(function () { if (s.ws === ws && s.ok) s.retry = 0; }, 10000);
+      clearInterval(s.ping);
+      s.ping = setInterval(function () {
+        if (document.hidden || !seen || Date.now() - s.lastRead > IDLE_MS) {
+          closeWs(s, true);
+          return;
+        }
+        try { ws.send('ping'); } catch (e) {}
+      }, 25000);
     };
     ws.onmessage = function (e) { if (String(e.data).indexOf('changed') >= 0) s.v++; };
     ws.onclose = function () {
-      clearInterval(s.ping);
+      clearInterval(s.ping); s.ping = null;
+      clearTimeout(s.stableTimer); s.stableTimer = null;
+      if (s.ws === ws) s.ws = null;
       s.ok = false; s.v++;
+      if (s.idleClosed || document.hidden) return;
       // Never opened twice running: this service has no live link (the old
       // Vercel one). Stop trying; the page polls as it always did.
       if (!opened) { s.fails++; if (s.fails >= 2) { live.noLive[origin] = true; return; } }
       // A dropped link (wifi, sleep) comes back with backoff: 1, 2, 4 … 30 s.
-      s.retry = opened ? 0 : (s.retry || 0) + 1;
-      setTimeout(function () { connect(s, origin, t); }, Math.min(30000, 1000 * Math.pow(2, s.retry)));
+      // retry resets only after the socket stays open >=10 s, so flapping backs off.
+      var delay = Math.min(30000, 1000 * Math.pow(2, s.retry || 0));
+      s.retry = Math.min((s.retry || 0) + 1, 6);
+      clearTimeout(s.retryTimer);
+      s.retryTimer = setTimeout(function () { s.retryTimer = null; connect(s, origin, t); }, delay);
     };
   }
   function replay(hit) {
@@ -135,10 +186,10 @@
     var method = String((init && init.method) || (input && input.method) || 'GET').toUpperCase();
     if (!u) return F.apply(window, arguments);
 
-    if (method === 'POST' && WRITE.test(u.pathname)) {
+    if ((method === 'POST' || method === 'DELETE') && WRITE.test(u.pathname)) {
       var body = init && init.body;
       var t0 = topicOf(u);
-      if (!u.searchParams.get('c') && typeof body === 'string' && body.charAt(0) === '{') {
+      if (method === 'POST' && !u.searchParams.get('c') && typeof body === 'string' && body.charAt(0) === '{') {
         try {
           var code = JSON.parse(body).code;
           if (code) {
@@ -155,11 +206,12 @@
     if (method !== 'GET' || !READ.test(u.pathname)) return F.apply(window, arguments);
 
     var t = topicOf(u);
-    var keyed = hasKey(init, input);
+    var lec = named(init, input, 'lecturer');
+    var keyed = !!lec;
     // A phone reads the game on the channel that ignores joins and moves.
     if (t && !keyed && /\/api\/game$/.test(u.pathname)) t += '&ch=state';
     var player = named(init, input, 'player');
-    var key = u.href + (keyed ? '#k' : '') + (player ? '#p:' + player : '');
+    var key = u.href + (keyed ? '#k:' + fnv(lec) : '') + (player ? '#p:' + player : '');
     var hit = live.cache[key];
     if (hit && (document.hidden || !seen)) return replay(hit);
     var s = t ? topic(u.origin, t) : null;
@@ -170,7 +222,10 @@
     return F.apply(window, arguments).then(function (r) {
       if (r.ok) {
         r.clone().text().then(function (b) {
-          live.cache[key] = { body: b, status: r.status, type: r.headers.get('content-type') || 'application/json', v: v };
+          if (keyed && b.indexOf('"answersWithheld":true') >= 0) return;
+          if (!live.cache[key] || live.cache[key].v <= v) {
+            live.cache[key] = { body: b, status: r.status, type: r.headers.get('content-type') || 'application/json', v: v, origin: u.origin, t: t };
+          }
         }, function () {});
       }
       return r;

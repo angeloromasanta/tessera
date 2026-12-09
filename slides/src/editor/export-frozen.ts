@@ -5,15 +5,15 @@
 // students` (freeze_polls + build_students), minus the deck-specific options.
 
 import type { Store } from '../store'
-import { lecturerKey, newDocId, pollHost, setLecturerKey, type TesseraDoc, type PollElement, type Slide } from '../model'
+import { dropDevSrc, lecturerKey, newDocId, pollHost, setLecturerKey, type TesseraDoc, type PollElement, type Slide } from '../model'
 import { fetchPoll } from '../poll'
-import { serializeAuto, writeUpdatedFileAs } from '../save'
+import { serializeFile, writeUpdatedFileAs } from '../save'
 import { t } from '../i18n'
-import { OFFLINE_OK_META } from '../legacy'
+import { GAME_META, OFFLINE_OK_META } from '../legacy'
 
 /** A page that calls the poll service cannot run in a copy without one,
  *  unless it says it can (`<meta name="tessera-offline-ok">`, the lab cards). */
-const READS_SERVICE = /\/api\/(poll|cluster)/
+const READS_SERVICE = /\/api\/(poll|cluster|game|remix|ai)/
 const OFFLINE_OK = OFFLINE_OK_META
 
 function pageText(v: unknown): string {
@@ -26,8 +26,8 @@ function pageText(v: unknown): string {
 const readsService = (s: Slide, assets: Record<string, string>) =>
   s.elements.some((e) => {
     if (e.type !== 'embed') return false
-    const page = pageText(assets[(e as any).asset])
-    return READS_SERVICE.test(page) && !OFFLINE_OK.test(page)
+    const page = pageText((e.asset ? assets[e.asset] : undefined) ?? e.html)
+    return (READS_SERVICE.test(page) || GAME_META.test(page)) && !OFFLINE_OK.test(page)
   })
 
 async function freezePolls(doc: TesseraDoc): Promise<number> {
@@ -65,18 +65,22 @@ export async function frozenDoc(source: TesseraDoc): Promise<TesseraDoc> {
   if (!doc.slides.length) throw new Error(t('Nothing left to export: every slide is hidden or reads the poll service.'))
   for (const s of doc.slides) {
     s.elements = s.elements.filter((e) => !(e.link && drop.has(e.link)))
+    dropDevSrc(s.elements)
     delete s.comments // review notes and agent requests are not for the audience
   }
   await freezePolls(doc)
   // pages that run without the service learn they are in a frozen copy
   for (const s of doc.slides) for (const e of s.elements) {
-    const key = e.type === 'embed' ? (e as any).asset : undefined
-    const page = key && assets[key]
+    if (e.type !== 'embed') continue
+    const key = e.asset
+    const page = key ? assets[key] : e.html
     if (page && !page.startsWith('data:') && OFFLINE_OK.test(page) && !/<html[^>]*data-offline/.test(page)) {
-      assets[key] = page.replace(/<html\b/, '<html data-offline')
+      const marked = page.replace(/<html\b/, '<html data-offline')
+      if (key) assets[key] = marked
+      else e.html = marked
     }
   }
-  for (const k of ['poll', 'collab', 'agentNotes', 'template'] as const) delete (doc as any)[k]
+  for (const k of ['poll', 'collab', 'agentNotes', 'template', 'requests'] as const) delete (doc as any)[k]
   doc.readonly = true
   doc.docId = newDocId()
   return doc
@@ -92,7 +96,12 @@ export async function exportFrozenCopy(store: Store, toast: (m: string) => void)
     setLecturerKey(k)
   }
   try {
-    const ok = await writeUpdatedFileAs(async () => serializeAuto(await frozenDoc(store.doc)), store.doc, { suffix: 'frozen' })
+    // Prepare the frozen doc BEFORE opening the save picker so any fetch/key
+    // failure aborts cleanly without truncating a picked file to 0 bytes, and
+    // serialize unencrypted because audience copies are read-only student files.
+    const frozen = await frozenDoc(store.doc)
+    const html = serializeFile(frozen)
+    const ok = await writeUpdatedFileAs(html, store.doc, { suffix: 'frozen' })
     if (ok) toast(t('Frozen copy saved — it opens straight into the show, with every poll showing its results'))
   } catch (err) {
     toast(String((err as Error)?.message ?? err))

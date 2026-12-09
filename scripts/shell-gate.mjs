@@ -25,7 +25,7 @@
 //   node scripts/shell-gate.mjs slides/dist-single/tessera.html
 
 import { existsSync, readFileSync } from 'node:fs'
-import { dirname, join } from 'node:path'
+import { dirname, join, resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { LEGACY_BLOCK_TYPE_RE, LEGACY_DOC_ID, LEGACY_DOC_OPEN } from './legacy.mjs'
 
@@ -248,12 +248,15 @@ function checkEscapeIsImplemented() {
   const src = join(repoRoot, 'kernel/src/save.ts')
   if (!existsSync(src)) return // an app repo vendored without the kernel
   const text = readFileSync(src, 'utf8')
-  const applied = (text.match(/replace\(\/<\/g, *'\\\\u003c'\)/g) ?? []).length
-  if (applied < 2)
+  const docFast = /export const escapeDocBody\b[\s\S]*?(?:split\('<'\)\.join\('\\\\u003c'\)|replace\(\/<\/g,\s*'\\\\u003c'\))/.test(text)
+  const blocksFast = /function blocksHtml\b[\s\S]*?(?:split\('<'\)\.join\('\\\\u003c'\)|replace\(\/<\/g,\s*'\\\\u003c'\))/.test(text)
+  const fallbackApplied = (text.match(/replace\(\/<\/g,\s*'\\\\u003c'\)/g) ?? []).length
+  if (!docFast || !blocksFast || fallbackApplied < 2) {
     fail(
-      'kernel/src/save.ts no longer applies the \\u003c escape on both write paths ' +
-        `(#tessera-doc and registerShellBlocks) — found ${applied}`,
+      'kernel/src/save.ts no longer applies the \\u003c escape on all write paths ' +
+        `(escapeDocBody=${docFast}, blocksHtml=${blocksFast}, replaceCount=${fallbackApplied})`,
     )
+  }
 }
 
 /** Throws with a GATE: message on the first violated invariant. */
@@ -267,7 +270,13 @@ export function gateShell(shellPath) {
 }
 
 // CLI: node scripts/shell-gate.mjs <path-to-shell.html>
-if (process.argv[1] && fileURLToPath(import.meta.url) === process.argv[1]) {
+const isCli = (() => {
+  if (!process.argv[1]) return false
+  const a = resolve(fileURLToPath(import.meta.url))
+  const b = resolve(process.argv[1])
+  return process.platform === 'win32' ? a.toLowerCase() === b.toLowerCase() : a === b
+})()
+if (isCli) {
   const target = process.argv[2]
   if (!target) {
     console.error('usage: node scripts/shell-gate.mjs <shell.html>')

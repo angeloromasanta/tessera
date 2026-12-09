@@ -103,12 +103,7 @@ def decks() -> dict[str, Path]:
         raw = json.loads(DECKS.read_text(encoding="utf-8")).get("decks", {})
     except (OSError, ValueError):
         return {}
-    return {slug: _abs(path) for slug, path in raw.items() if SLUG_RE.match(slug)}
-
-
-def _abs(path: str) -> Path:
-    p = Path(path).expanduser()
-    return p if p.is_absolute() else config.REPO / p
+    return {slug: config.resolve_deck_entry(path) for slug, path in raw.items() if SLUG_RE.match(slug)}
 
 
 def _path(slug: str) -> Path:
@@ -119,7 +114,10 @@ def _path(slug: str) -> Path:
 
 
 def _version(path: Path) -> str:
-    st = path.stat()
+    try:
+        st = path.stat()
+    except OSError:
+        raise Refused(503, "deck is busy") from None
     return f"{st.st_mtime_ns}-{st.st_size}"
 
 
@@ -135,7 +133,10 @@ def _load(slug: str) -> dict:
         hit = _CACHE.get(slug)
         if hit and hit["version"] == version:
             return hit
-        html = path.read_text(encoding="utf-8")
+        try:
+            html = path.read_text(encoding="utf-8")
+        except OSError:
+            raise Refused(503, "deck is busy") from None
         m = DOC_RE.search(html)
         try:
             doc = json.loads(m.group(2)) if m else None
@@ -154,7 +155,7 @@ def _load(slug: str) -> dict:
             "assets": assets,
             "hashes": {k: _sha1(v) if isinstance(v, str) else None for k, v in assets.items()},
             # the shell around the doc counts too: a rebuilt app needs a reload
-            "rest": _sha1(json.dumps(other, sort_keys=True) + _sha1(html[m.end():])),
+            "rest": _sha1(json.dumps(other, sort_keys=True) + _sha1(html[:m.start()]) + _sha1(html[m.end():])),
             "poll": _sha1(json.dumps(doc.get(POLL), sort_keys=True)),
         }
         _CACHE[slug] = entry
@@ -199,7 +200,8 @@ def asset(slug: str, key: str, h: str = "") -> tuple:
 
 
 SLIDE_PY = TOOLS / "slide.py"
-ID_RE = re.compile(r"^[A-Za-z0-9_-]{1,80}$")
+ID_RE = re.compile(r"^[A-Za-z0-9_][A-Za-z0-9_-]{0,79}$")
+ISO_RE = re.compile(r"^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d+)?(?:Z|[+-]\d{2}:?\d{2})$")
 
 
 def request(slug: str, body: bytes) -> tuple:
@@ -211,23 +213,31 @@ def request(slug: str, body: bytes) -> tuple:
     except (ValueError, KeyError, TypeError, AttributeError):
         raise Refused(400, "expected {slideId, request: {id, text}}")
     rid = req.get("id") or ""
-    els = req.get("elementIds") or ([req["elementId"]] if req.get("elementId") else [])
+    raw_els = req.get("elementIds") or ([req["elementId"]] if req.get("elementId") else [])
+    if not isinstance(raw_els, list):
+        raise Refused(400, "bad request")
+    els = raw_els
     if sid == "":
         sid = "-"  # a request about the whole deck: slide.py ask DECK - TEXT
     if (not isinstance(sid, str) or not (sid == "-" or ID_RE.match(sid)) or not text or len(text) > 4000
-            or not ID_RE.match(rid) or not all(isinstance(e, str) and ID_RE.match(e) for e in els)):
+            or not isinstance(rid, str) or not ID_RE.match(rid)
+            or not all(isinstance(e, str) and not e.startswith("-") and ID_RE.match(e) for e in els)):
         raise Refused(400, "bad request")
-    cmd = [sys.executable, str(SLIDE_PY), "ask", "--id", rid,
-           "--author", str(req.get("author") or config.get("TESSERA_AUTHOR") or "Phone")[:60], "--agent", "Phone"]
-    if isinstance(req.get("at"), str):
-        cmd += ["--at", req["at"][:40]]
+    author = str(req.get("author") or config.get("TESSERA_AUTHOR") or "Phone")[:60]
+    cmd = [sys.executable, str(SLIDE_PY), "ask", f"--id={rid}",
+           f"--author={author}", "--agent=Phone"]
+    if req.get("at") is not None:
+        at = req.get("at")
+        if not isinstance(at, str) or not ISO_RE.match(at):
+            raise Refused(400, "bad request")
+        cmd.append(f"--at={at}")
     if els:
         cmd += ["--element", *els]
     # the person's later edit (rev) or stop of a request already relayed
-    if isinstance(req.get("rev"), int) and 0 < req["rev"] < 10000:
-        cmd += ["--rev", str(req["rev"])]
+    if isinstance(req.get("rev"), int) and not isinstance(req.get("rev"), bool) and 0 < req["rev"] < 10000:
+        cmd.append(f"--rev={req['rev']}")
     if req.get("status") == "stopped":
-        cmd += ["--state", "stopped"]
+        cmd.append("--state=stopped")
     # slide.py retries for about 90 s while the editor here is busy (someone typing)
     def ask(target, words):
         try:   # a text that starts with "-" is not an option
@@ -243,10 +253,10 @@ def request(slug: str, body: bytes) -> tuple:
         # the deck; neither, or a slide that is gone = at the end), then record
         # the request on it. The page then matches the deck and keeps the slide.
         after = data.get("after")
-        new = [sys.executable, str(SLIDE_PY), "new", "--empty", "--id", sid, "--agent", "Phone"]
+        new = [sys.executable, str(SLIDE_PY), "new", "--empty", f"--id={sid}", "--agent=Phone"]
         tries = [["--first"]] if data.get("first") is True else []
         if isinstance(after, str) and ID_RE.match(after):
-            tries.append(["--after", after])
+            tries.append([f"--after={after}"])
         made = None
         for place in tries + [[]]:
             try:
@@ -277,13 +287,14 @@ def _tool():
     """slide.py as a module, loaded again when the file changes (an app that
     mounts this server keeps running across updates of the tools)."""
     import importlib.util
-    stamp = SLIDE_PY.stat().st_mtime_ns
-    if _TOOL.get("stamp") != stamp:
-        spec = importlib.util.spec_from_file_location("tessera_slide_tool", SLIDE_PY)
-        mod = importlib.util.module_from_spec(spec)
-        spec.loader.exec_module(mod)
-        _TOOL.update(stamp=stamp, mod=mod)
-    return _TOOL["mod"]
+    with _LOCK:
+        stamp = SLIDE_PY.stat().st_mtime_ns
+        if _TOOL.get("stamp") != stamp:
+            spec = importlib.util.spec_from_file_location("tessera_slide_tool", SLIDE_PY)
+            mod = importlib.util.module_from_spec(spec)
+            spec.loader.exec_module(mod)
+            _TOOL.update(stamp=stamp, mod=mod)
+        return _TOOL["mod"]
 
 
 def _valid_patch(p) -> bool:
@@ -386,11 +397,8 @@ def edit(slug: str, body: bytes) -> tuple:
     if new != deck.doc:
         class Args:
             agent, dry_run = "Phone", False
-        import contextlib
-        import io
         try:
-            with contextlib.redirect_stdout(io.StringIO()):
-                tool.commit(deck, new, Args, structure=True)
+            tool.commit(deck, new, Args, structure=True, quiet=True)
         except SystemExit as e:   # the deck moved on while this was being prepared: the page sends it again
             raise Refused(409, str(e)[-300:])
     return _text(200, json.dumps({"applied": done, "refused": refused, "version": _version(path)}), "application/json")
@@ -451,9 +459,17 @@ def main() -> None:
             if u.path != mount and not u.path.startswith(mount + "/"):
                 status, kind, body, headers = _text(404, "not found (decks are under /deck/<slug>)")
             else:
-                n = int(self.headers.get("content-length") or 0)
-                status, kind, body, headers = serve(method, u.path[len(mount):], self.headers.get("x-key") or "",
-                                                    self.rfile.read(n) if n else b"", mount, u.query)
+                try:
+                    n = int(self.headers.get("content-length") or 0)
+                except ValueError:
+                    n = -1
+                if n < 0:
+                    status, kind, body, headers = _text(400, "invalid content-length")
+                elif n > MAX_EDIT:
+                    status, kind, body, headers = _text(413, "too large")
+                else:
+                    status, kind, body, headers = serve(method, u.path[len(mount):], self.headers.get("x-key") or "",
+                                                        self.rfile.read(n) if n else b"", mount, u.query)
             self.send_response(status)
             self.send_header("content-type", kind)
             self.send_header("content-length", str(len(body)))

@@ -45,17 +45,24 @@ SETS = {
 
 
 def fetch(name, setname):
+    if setname not in SETS or not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9_-]{0,80}", str(name)):
+        sys.exit("invalid icon name: %s/%s" % (setname, name))
     url, _ = SETS[setname]
-    path = os.path.join(CACHE, setname, name + ".svg")
+    cache_root = os.path.abspath(CACHE)
+    path = os.path.abspath(os.path.join(cache_root, setname, name + ".svg"))
+    if not path.startswith(cache_root + os.sep):
+        sys.exit("invalid icon cache path: %s" % name)
     if os.path.exists(path):
-        return open(path, encoding="utf-8").read()
+        with open(path, encoding="utf-8") as fh:
+            return fh.read()
     os.makedirs(os.path.dirname(path), exist_ok=True)
     try:
         with urllib.request.urlopen(url.format(name), timeout=20) as r:
             svg = r.read().decode("utf-8")
     except Exception as e:
         sys.exit("could not fetch %s/%s: %s\n(check the name at lucide.dev/icons)" % (setname, name, e))
-    open(path, "w", encoding="utf-8").write(svg)
+    with open(path, "w", encoding="utf-8") as fh:
+        fh.write(svg)
     return svg
 
 

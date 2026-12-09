@@ -25,7 +25,7 @@
 // POST and DELETE need the key outright: they replace what a room is running,
 // and destroy what it produced.
 
-import { preflight, json, body, badCode, denyLecturer, hasLecturer, getPoll, setPoll, listAnswersCached, deleteAnswers, deleteBlobs, gameReset, MAX_ACTIVITY_HTML_CHARS, vary } from './_lib.js'
+import { preflight, json, body, badCode, codeFrom, denyLecturer, hasLecturer, getPoll, setPoll, listAnswersCached, deleteAnswers, deleteBlobs, gameReset, MAX_ACTIVITY_HTML_CHARS, vary } from './_lib.js'
 
 export default async function handler(req, res) {
   if (preflight(req, res)) return
@@ -36,7 +36,8 @@ export default async function handler(req, res) {
       // running. GET below stays open — the join page has to fetch it.
       if (denyLecturer(req, res)) return
       const b = body(req)
-      const code = String(b.code ?? '').trim().toLowerCase()
+      const { mismatch, code } = codeFrom(req, b)
+      if (mismatch) return json(res, 400, { error: 'code mismatch' })
       if (badCode(code)) return json(res, 400, { error: 'bad code' })
       const html = String(b.html ?? '')
       if (!html.trim()) return json(res, 400, { error: 'empty html' })
@@ -104,6 +105,7 @@ export default async function handler(req, res) {
       html: poll?.html ?? '',
     })
   } catch (e) {
-    return json(res, 500, { error: String(e?.message ?? e) })
+    console.error('poll:', e)
+    return json(res, 500, { error: 'internal server error' })
   }
 }

@@ -79,8 +79,7 @@ def export(source: Path, output: Path, nav: bool = True) -> None:
 
     if nav:
         exported = inject_nav(exported)
-    output.parent.mkdir(parents=True, exist_ok=True)
-    output.write_text(exported, encoding="utf-8")
+    deckio.write_deck_atomic(output, exported)
     print(output)
 
 

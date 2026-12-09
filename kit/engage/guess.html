@@ -213,7 +213,7 @@ const LX = 56, RX = 1224;
 const QR = { x: 1092, y: 92, s: 132 };
 const RC1 = 1118, RC2 = RX;       // several numbers: the ROOM and STUDY columns end here
 const G = { X0: 110, X1: 1170, AX: 590 };
-const px = v => G.X0 + (clampV(v) - MIN) / (MAX - MIN) * (G.X1 - G.X0);
+const px = v => G.X0 + (clampV(v) - MIN) / ((MAX - MIN) || 1) * (G.X1 - G.X0);
 
 /* ---- where the answers come from ---------------------------------------- */
 const EMB = window.TESSERA_EMBED && window.TESSERA_EMBED.poll;
@@ -367,7 +367,7 @@ function drawJoin() {
   joinG.textContent = '';
   if (LIVE && JOIN) {
     const im = mk('image', { x: QR.x, y: QR.y, width: QR.s, height: QR.s }, joinG);
-    im.setAttribute('href', SERVICE + '/api/qr?c=' + encodeURIComponent(JOIN) + '&fg=131d41');
+    im.setAttribute('href', SERVICE + '/api/qr?c=' + encodeURIComponent(JOIN) + '&fg=0D2A2F');
   } else {
     mk('rect', { x: QR.x, y: QR.y, width: QR.s, height: QR.s, fill: '#F1F5F5', stroke: '#D7DEDF', 'stroke-width': 2 }, joinG);
     txt('QR', { class: 'join', x: QR.x + QR.s / 2, y: QR.y + QR.s / 2 + 6, 'text-anchor': 'middle' }, joinG);
@@ -472,7 +472,7 @@ function drawDots() {
   const n = gs.length;
   const shown = n || total;       // the key is missing: still count what came in
   bigEl.textContent = shown; bigLab.textContent = shown === 1 ? 'guess in' : 'guesses in';
-  kick.textContent = 'GUESS THE NUMBER' + (i >= 1 && n ? ` · ${n} GUESS${n === 1 ? '' : 'ES'}` :
+  kick.textContent = TX('kicker', 'Guess the number').toUpperCase() + (i >= 1 && n ? ` · ${n} GUESS${n === 1 ? '' : 'ES'}` :
     (!raw.size && total ? ` · ${total} ANSWERS IN` : ''));
   (MULTI ? marksMulti : marksOne)(gs);
   /* the marks were rebuilt in the state they had: only now switch, so they travel */
@@ -637,8 +637,10 @@ function publishStep() {
     body: JSON.stringify({ code: CTRL, html: JSON.stringify({ step: i, at: Date.now() }) }) }).catch(() => {}), 250);
 }
 const HAND = MULTI ? 'type ' + N + ' numbers with commas, Enter' : 'type a number, Enter';
+let pulling = false;
 async function pull() {
-  if (frozen || document.hidden) return;          // every read is billed: none once closed or unseen
+  if (pulling || frozen || document.hidden) return;          // every read is billed: none once closed or unseen
+  pulling = true;
   const was = note;
   try {
     const r = await lfetch(`${SERVICE}/api/poll?c=${encodeURIComponent(CODE)}`,
@@ -649,6 +651,7 @@ async function pull() {
     note = d.answersWithheld ? 'Guesses hidden: enter the lecturer key in the deck' : '';
     ingest(d.answers || []);
   } catch (e) { note = 'Poll service unreachable: ' + HAND; }
+  finally { pulling = false; }
   if (note !== was) drawJoin();
   if (!frozen) drawDots();
 }

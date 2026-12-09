@@ -172,7 +172,7 @@ picture. Use a real photo only when the slide must show the real thing.
 
 ## 5. Rules that keep a deck working
 
-1. **Every `<` inside the JSON is written `<`.** `save()` does it; never
+1. **Every `<` inside the JSON is written backslash-`u003c` (`\u003c`).** `save()` does it; never
    splice the block any other way.
 2. **Unknown property names are silently ignored.** Do not invent fields; copy
    them from an existing element of the same type.

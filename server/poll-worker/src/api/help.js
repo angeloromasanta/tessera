@@ -30,7 +30,7 @@
 // The photo is passed to the model and dropped: it is never stored. The route
 // keeps no memory; the phone sends the last few turns back as `history`.
 
-import { preflight, json, body, badCode, getPoll, setPoll } from './_lib.js'
+import { preflight, json, body, badCode, codeFrom, getPoll, consumeQuota } from './_lib.js'
 import { chatText } from './_model.js'
 
 const DEFAULT_MODEL = 'anthropic/claude-haiku-5.5'
@@ -148,8 +148,12 @@ export function clean(b) {
       const text = t.text.trim().slice(0, MAX_TURN_CHARS)
       if (text) history.push({ role: t.role, text })
     }
-    // A conversation sent to the model starts with the student.
+    // A conversation sent to the model starts with the student and strictly alternates user/assistant.
     while (history.length && history[0].role !== 'user') history.shift()
+    for (let i = 1; i < history.length; i++) {
+      if (history[i].role === history[i - 1].role) return { error: 'Bad history.' }
+    }
+    if (history.length && history[history.length - 1].role === 'user') return { error: 'Bad history.' }
   }
 
   return { mode, question: raw, image, history }
@@ -221,7 +225,8 @@ export default async function handler(req, res) {
   if (req.method !== 'POST') return json(res, 405, { error: 'method not allowed' })
 
   const b = body(req)
-  const code = String(b.code ?? '').trim().toLowerCase()
+  const { mismatch, code } = codeFrom(req, b)
+  if (mismatch) return json(res, 400, { error: 'code mismatch' })
   if (badCode(code)) return json(res, 400, { error: 'bad code' })
   const input = clean(b)
   if (input.error) return json(res, 400, { error: input.error })
@@ -234,14 +239,11 @@ export default async function handler(req, res) {
       return json(res, 403, { error: CLOSED })
     }
 
-    // Not a transaction: two phones can read the same count. The ceiling is a
-    // backstop against a drained key, so being a few calls out does not matter.
     const day = new Date().toISOString().slice(0, 10)
-    const used = poll.helpDay === day ? Number(poll.helpCount) || 0 : 0
-    if (used >= MAX_PER_DAY()) {
+    const q = await consumeQuota(code, 'helpDay', 'helpCount', day, MAX_PER_DAY())
+    if (!q?.ok) {
       return json(res, 429, { error: 'The helper has answered enough for today. Raise your hand: a TA will come.' })
     }
-    await setPoll(code, { helpDay: day, helpCount: used + 1 })
 
     return json(res, 200, await askModel(input, lab))
   } catch (e) {

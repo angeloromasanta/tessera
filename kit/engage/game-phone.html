@@ -81,23 +81,27 @@ function start() {
   // Opened on its own (no join page): a preview of a question against the SDK's in-memory service.
   const SAMPLE = g.sample ? { phase: 'question', r: 0, n: 3, q: { q: 'Sample: which option is right?', options: ['This one', 'That one', 'Neither'] } } : null;
   if (g.sample) g.join('Sample player').catch(() => {});
-  let note = { r: -1, text: '', cls: '' }, sig = '';
+  let note = { r: -1, text: '', cls: '' }, buzzLock = { r: -1, locked: false, pending: false }, sig = '';
 
   function vote(r, i) {
     g.move(`v${r}`, i).then(() => draw(true)).catch((e) => flash(r, e.closed ? 'Voting is closed.' : e.message, 'no'));
     draw(true, { r, i });                    // show the pick at once; the read confirms it
   }
   function buzz(r) {
-    $('buzz').disabled = true;
+    buzzLock = { r, locked: false, pending: true };
+    draw(true);
     g.move(`b${r}`, 1, { mode: 'first', slot: 'room' })
-      .then(() => flash(r, 'You were first!', 'ok'))
-      .catch((e) => flash(r, e.taken ? 'Too late: someone was faster.' : e.closed ? 'Voting is closed.' : e.message, 'no'));
+      .then(() => { buzzLock = { r, locked: true, pending: false }; flash(r, 'You were first!', 'ok'); })
+      .catch((e) => {
+        buzzLock = { r, locked: !!(e && (e.taken || e.closed)), pending: false };
+        flash(r, e.taken ? 'Too late: someone was faster.' : e.closed ? 'Voting is closed.' : e.message, 'no');
+      });
   }
   function flash(r, text, cls) { note = { r, text, cls }; draw(true); }
 
   function draw(force, pending) {
     const s = SAMPLE || g.state || {}, me = g.me || {}, ph = s.phase || 'lobby', r = s.r;
-    const key = JSON.stringify([s, g.v, me, note, pending, g.sample]);
+    const key = JSON.stringify([s, g.v, me, note, buzzLock, pending, g.sample]);
     if (!force && key === sig) return;
     sig = key;
     $('who').textContent = me.name || '';
@@ -124,11 +128,12 @@ function start() {
       const pick = pending && pending.r === r ? pending.i : mine[`v${r}`] ? mine[`v${r}`].data : null;
       const open = ph === 'question';
       const buzzed = !!mine[`b${r}`];
+      const buzzLocked = buzzed || (buzzLock.r === r && (buzzLock.locked || buzzLock.pending));
       const n = note.r === r ? note : { text: buzzed ? 'You were first!' : '', cls: 'ok' };
       v.innerHTML = head + `<h1>${esc(q.q)}</h1><div class="opts">` + q.options.map((o, i) =>
         `<button class="opt${pick === i ? ' sel' : ''}" data-i="${i}" ${open ? '' : 'disabled'}><b>${LETTERS[i]}</b>${esc(o)}</button>`).join('')
         + `</div><p class="muted">${open ? 'You can change your vote until voting closes.' : 'Voting is closed. Watch the screen.'}</p>`
-        + `<button id="buzz" ${open && !buzzed && n.cls !== 'no' ? '' : 'disabled'}>BUZZ</button>`
+        + `<button id="buzz" ${open && !buzzLocked ? '' : 'disabled'}>BUZZ</button>`
         + `<p class="note ${n.cls}">${esc(n.text)}</p>`
         + `<p class="muted" style="font-size:14px">First on the buzzer: +${CONFIG.points.buzzRight} if your vote is right, ${CONFIG.points.buzzWrong} if not.</p>`;
       v.querySelectorAll('.opt').forEach((b) => { b.onclick = () => vote(r, +b.dataset.i); });

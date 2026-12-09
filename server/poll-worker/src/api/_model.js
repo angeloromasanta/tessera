@@ -24,13 +24,14 @@ const textOf = (content) => (Array.isArray(content) ? content.map((p) => p?.text
  * starts the error messages ("the model call failed: …", "… returned nothing").
  * A failed HTTP call throws an Error carrying `status`.
  */
-export async function chatText({ model, messages, max, feature, temperature, label = 'the model' }) {
+export async function chatText({ model, messages, max, feature, temperature, label = 'the model', timeoutMs = 30_000 }) {
   const apiKey = process.env.OPENROUTER_API_KEY
   if (!apiKey) throw Object.assign(new Error('OPENROUTER_API_KEY is not set'), { status: 0 })
   const once = async (think) => {
     const r = await fetch(URL, {
       method: 'POST',
       headers: { authorization: `Bearer ${apiKey}`, 'content-type': 'application/json', ...appHeaders(feature) },
+      signal: AbortSignal.timeout(timeoutMs),
       body: JSON.stringify({
         model, messages,
         ...(temperature != null ? { temperature } : {}),

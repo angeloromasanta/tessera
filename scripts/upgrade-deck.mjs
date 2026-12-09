@@ -22,12 +22,13 @@ import { existsSync, readFileSync, writeFileSync } from 'node:fs'
 import { dirname, join } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { backup } from './backup.mjs'
-import { LEGACY_DOC_BLOCK_RE, LEGACY_FORMAT } from './legacy.mjs'
+import { LEGACY_BLOCK_TYPE_RE, LEGACY_DOC_BLOCK_RE, LEGACY_DOC_ID, LEGACY_FORMAT } from './legacy.mjs'
 
 const root = dirname(dirname(fileURLToPath(import.meta.url)))
 const SHELL = join(root, 'slides/dist-single/tessera.html')
 const BLOCK_RE = /<script type="application\/tessera\+json" id="tessera-doc">([\s\S]*?)<\/script>/
-const FORMATS = ['tessera/slides', LEGACY_FORMAT]
+const SCRIPT_BLOCK_RE = /<script\b[^>]*\btype="([^"]+)"[^>]*>[\s\S]*?<\/script>/g
+const FORMATS = ['tessera/slides', 'tessera/enc', LEGACY_FORMAT, LEGACY_FORMAT.replace('/slides', '/enc')]
 
 const decks = process.argv.slice(2)
 if (!decks.length) {
@@ -71,18 +72,37 @@ for (const file of decks) {
     }
     if (!FORMATS.includes(doc.format)) throw new Error(`unexpected format "${doc.format}"`)
 
-    const out = shell.replace(BLOCK_RE, () =>
+    let out = shell.replace(BLOCK_RE, () =>
       `<script type="application/tessera+json" id="tessera-doc">\n${raw}\n</scr` + 'ipt>')
     if (!out.includes(raw)) throw new Error('splice failed — shell has no #tessera-doc block')
+
+    // Preserve extra data blocks (such as language packs) carried by the source deck.
+    const extraBlocks = []
+    for (const em of src.matchAll(SCRIPT_BLOCK_RE)) {
+      const [blk, type] = em
+      if (!type.startsWith('application/tessera+') && !LEGACY_BLOCK_TYPE_RE.test(type)) continue
+      const idM = blk.match(/\bid="([^"]*)"/)
+      const id = idM ? idM[1] : ''
+      if (id === 'tessera-doc' || id === LEGACY_DOC_ID) continue
+      if (id && out.includes(`id="${id}"`)) continue
+      extraBlocks.push(blk)
+    }
+    if (extraBlocks.length) {
+      out = out.replace('</head>', () => `${extraBlocks.join('\n')}\n</head>`)
+    }
 
     const bak = backup(file)
     writeFileSync(file, out)
 
+    const isEnc = typeof doc.format === 'string' && doc.format.endsWith('/enc')
     const polls = (doc.slides ?? []).flatMap((s) =>
       (s.elements ?? []).filter((e) => e.type === 'poll')).length
+    const detail = isEnc
+      ? 'encrypted'
+      : `${doc.slides?.length ?? 0} slides${doc.template ? ' · template' : ''}${polls ? ` · ${polls} poll${polls > 1 ? 's' : ''}` : ''}`
     console.log(
-      `${file} → shell ${shellVersion} · ${doc.slides?.length ?? 0} slides` +
-      `${doc.template ? ' · template' : ''}${polls ? ` · ${polls} poll${polls > 1 ? 's' : ''}` : ''}` +
+      `${file} → shell ${shellVersion} · ${detail}` +
+      `${extraBlocks.length ? ` · +${extraBlocks.length} block${extraBlocks.length > 1 ? 's' : ''}` : ''}` +
       ` · ${Math.round(out.length / 1024)} KB${bak ? ` (backup: ${bak})` : ''}`,
     )
   } catch (e) {

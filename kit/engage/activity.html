@@ -133,7 +133,7 @@ const TX = (k, d) => { const E = window.TESSERA_EMBED, T = E && E.texts;
 const TITLE = TX("title", CONFIG.title);
 const show = (el, on) => el.classList.toggle("hide", !on);
 
-let i = 0, score = 0, left = CONFIG.seconds, timer = 0, started = 0, sent = false;
+let i = 0, score = 0, left = CONFIG.seconds, timer = 0, revealTimer = 0, started = 0, sent = false, sending = false, finished = false;
 
 $("introTitle").textContent = TITLE;
 $("introSub").textContent = TX("intro", CONFIG.intro)
@@ -179,17 +179,22 @@ function answer(n, btn) {
   for (const b of buttons) b.disabled = true;
   if (CONFIG.reveal) {
     btn.classList.add(right ? "correct" : "wrong");
-    if (!right) buttons[q.correct].classList.add("correct");
+    if (!right && buttons[q.correct]) buttons[q.correct].classList.add("correct");
   }
   // A beat to read the result, then move on. Short: the room is waiting.
-  setTimeout(() => {
+  clearTimeout(revealTimer);
+  revealTimer = setTimeout(() => {
+    if (finished) return;
     i++;
     if (i >= CONFIG.questions.length) finish(); else draw();
   }, CONFIG.reveal ? 700 : 120);
 }
 
 function finish() {
+  if (finished) return;
+  finished = true;
   clearInterval(timer);
+  clearTimeout(revealTimer);
   show($("play"), false);
   show($("done"), true);
   $("finalScore").textContent = `${score} / ${CONFIG.questions.length}`;
@@ -199,7 +204,8 @@ function finish() {
 /** The one place anything leaves this page. ONE string, JSON by convention —
  *  `score` is what the slide ranks; the rest rides along into the export. */
 async function send() {
-  if (sent) return;
+  if (sent || sending) return;
+  sending = true;
   show($("err"), false);
   show($("retry"), false);
   $("doneSub").textContent = "Sending your score…";
@@ -232,6 +238,8 @@ async function send() {
     $("err").textContent = String(e.message || e);
     show($("err"), true);
     show($("retry"), true);
+  } finally {
+    sending = false;
   }
 }
 </script>

@@ -80,25 +80,58 @@ def base_url():
 BASE = base_url()  # kept for importers; call() reads PORT at call time
 
 
+def _atomic_replace(tmp: Path, dst: Path) -> None:
+    """Replace dst with tmp, retrying transient Windows PermissionError."""
+    for attempt in range(8):
+        try:
+            os.replace(tmp, dst)
+            return
+        except PermissionError:
+            if attempt == 7:
+                raise
+            time.sleep(0.05 * (2 ** min(attempt, 4)))
+
+
+def _write_state_once(payload: str) -> None:
+    """Atomically initialize STATE_FILE if it does not already exist."""
+    tmp = STATE_DIR / f".connection.{os.getpid()}.{secrets.token_hex(4)}.tmp"
+    try:
+        tmp.write_text(payload, encoding="utf-8")
+        if os.name != "nt":
+            tmp.chmod(0o600)
+        try:
+            os.link(tmp, STATE_FILE)
+        except FileExistsError:
+            pass
+        except OSError:
+            # Filesystems without hard links: fall back to exclusive create.
+            try:
+                with STATE_FILE.open("x", encoding="utf-8") as f:
+                    f.write(payload)
+                if os.name != "nt":
+                    STATE_FILE.chmod(0o600)
+            except FileExistsError:
+                pass
+    finally:
+        tmp.unlink(missing_ok=True)
+
+
 def config():
     STATE_DIR.mkdir(parents=True, exist_ok=True)
     if not STATE_FILE.exists() and LEGACY_STATE_FILE and LEGACY_STATE_FILE.is_file():
         try:
-            with STATE_FILE.open("x", encoding="utf-8") as f:
-                f.write(LEGACY_STATE_FILE.read_text(encoding="utf-8"))
-            if os.name != "nt":
-                STATE_FILE.chmod(0o600)
-        except FileExistsError:
+            _write_state_once(LEGACY_STATE_FILE.read_text(encoding="utf-8"))
+        except OSError:
             pass
     if not STATE_FILE.exists():
+        _write_state_once(json.dumps({"cliToken": secrets.token_hex(32), "files": {}}))
+    for attempt in range(10):
         try:
-            with STATE_FILE.open("x", encoding="utf-8") as f:
-                json.dump({"cliToken": secrets.token_hex(32), "files": {}}, f)
-            if os.name != "nt":
-                STATE_FILE.chmod(0o600)
-        except FileExistsError:
-            pass
-    return json.loads(STATE_FILE.read_text(encoding="utf-8"))
+            return json.loads(STATE_FILE.read_text(encoding="utf-8"))
+        except (json.JSONDecodeError, PermissionError, FileNotFoundError):
+            if attempt == 9:
+                raise
+            time.sleep(0.05)
 
 
 def marker(file):
@@ -166,7 +199,14 @@ def deck_lock(path):
         except FileExistsError:
             try:
                 if time.time() - lock.stat().st_mtime > 120:
-                    lock.unlink(missing_ok=True)  # a crashed writer's lock
+                    # Reclaim atomically so two contenders cannot unlink a new lock.
+                    stale_tmp = build / f".{Path(path).name}.lock.stale.{os.getpid()}.{secrets.token_hex(4)}"
+                    try:
+                        lock.rename(stale_tmp)
+                    except OSError:
+                        pass
+                    else:
+                        stale_tmp.unlink(missing_ok=True)
             except OSError:
                 pass
             time.sleep(0.1)
@@ -180,9 +220,39 @@ def deck_lock(path):
 
 def _disk_doc_id(body):
     try:
-        return json.loads(body).get("docId")
-    except ValueError:
-        return None  # encrypted or unreadable: trust the editor's capability
+        val = json.loads(body).get("docId")
+        return val if isinstance(val, str) and val else None
+    except (ValueError, AttributeError):
+        return None  # encrypted or unreadable
+
+
+def _norm_file_uri_path(url: str) -> str:
+    """Normalize a file:// URI's path for comparison (percent-encoding and
+    Windows drive-letter casing)."""
+    path_part = urllib.parse.unquote(urllib.parse.urlparse(url).path)
+    if len(path_part) >= 3 and path_part[0] == "/" and path_part[2] == ":":
+        path_part = "/" + path_part[1].upper() + path_part[2:]
+    return path_part
+
+
+def _verify_claim_url(url: str) -> tuple[Path, str]:
+    """Validate and resolve a file:// URL before any state mutation."""
+    if not isinstance(url, str) or not url.startswith("file:///"):
+        raise PermissionError("claim refused")
+    parsed = urllib.parse.urlparse(url)
+    if parsed.scheme != "file" or parsed.netloc not in ("", "localhost") or parsed.query or parsed.fragment:
+        raise PermissionError("claim refused")
+    raw = urllib.request.url2pathname(parsed.path)
+    if not raw:
+        raise PermissionError("claim refused")
+    try:
+        resolved = Path(raw).resolve(strict=True)
+    except OSError:
+        raise PermissionError("claim refused") from None
+    canonical = resolved.as_uri()
+    if _norm_file_uri_path(url) != _norm_file_uri_path(canonical):
+        raise PermissionError("claim refused")
+    return resolved, canonical
 
 
 def save_deck(path, html, doc_id, base=None):
@@ -195,10 +265,18 @@ def save_deck(path, html, doc_id, base=None):
     instead of writing — the editor folds the difference in and saves again.
     Without it (shells shipped before 2026-10-22) the save is accepted as
     before. Returns {"written", "token"}; identical content is not rewritten."""
+    if not isinstance(doc_id, str) or not doc_id.strip():
+        raise ValueError("document identity required")
     span = find_block(html or "")
     if not span:
         raise ValueError("no document block in the save")
     new = html[span[0]:span[1]]
+    if "<" in new:
+        raise ValueError("unescaped '<' in document block")
+    try:
+        json.loads(new)
+    except ValueError:
+        raise ValueError("document block is not valid JSON") from None
     new_token = version_token(new)
     with deck_lock(path):
         with open(path, encoding="utf-8", newline="") as f:
@@ -207,23 +285,22 @@ def save_deck(path, html, doc_id, base=None):
         if not old:
             raise ValueError("the file on disk is not a deck")
         disk = text[old[0]:old[1]]
+        disk_id = _disk_doc_id(disk)
+        if disk_id and not hmac.compare_digest(doc_id, disk_id):
+            raise ValueError("the file on disk is another deck (different docId); not overwritten")
         disk_token = version_token(disk)
         if disk_token == new_token:
             return {"written": False, "token": disk_token}
         if base and base != disk_token:
-            disk_id = _disk_doc_id(disk)
-            if disk_id and doc_id and disk_id != doc_id:
-                raise ValueError("the file on disk is another deck (different docId); not overwritten")
             raise Conflict(disk_token, disk.strip())
-        if not base:
-            disk_id = _disk_doc_id(disk)
-            if disk_id and doc_id and disk_id != doc_id:
-                raise ValueError("the file on disk is another deck (different docId); not overwritten")
         out = text[:old[0]] + new + text[old[1]:]
-        tmp = Path(path).with_suffix(".autosave.tmp")
-        with open(tmp, "w", encoding="utf-8", newline="") as f:
-            f.write(out)
-        os.replace(tmp, path)
+        tmp = Path(path).with_name(f".{Path(path).name}.{os.getpid()}.{secrets.token_hex(4)}.autosave.tmp")
+        try:
+            with open(tmp, "w", encoding="utf-8", newline="") as f:
+                f.write(out)
+            _atomic_replace(tmp, Path(path))
+        finally:
+            tmp.unlink(missing_ok=True)
         return {"written": True, "token": new_token}
 
 
@@ -334,6 +411,19 @@ class Bridge:
             self.primary[key] = current["sessionId"]
         return current
 
+    def _lookup_file(self, url):
+        if not isinstance(url, str):
+            return None, None
+        entry = self.config["files"].get(url)
+        if entry:
+            return url, entry
+        if url.startswith("file:///"):
+            want = _norm_file_uri_path(url)
+            for k, v in self.config["files"].items():
+                if _norm_file_uri_path(k) == want:
+                    return k, v
+        return None, None
+
     def register(self, path):
         path = Path(path).resolve(strict=True)
         if path.suffix.lower() != ".html" or not any(f'id="{i}"' in path.read_text(encoding="utf-8") for i in ("tessera-doc", legacy.DOC_ID)):
@@ -342,11 +432,14 @@ class Bridge:
         entry = self.config["files"].get(url)
         if not entry:
             entry = self.config["files"][url] = {"token": secrets.token_hex(32), "path": str(path)}
-            temp = STATE_FILE.with_suffix(".tmp")
-            temp.write_text(json.dumps(self.config), encoding="utf-8")
-            if os.name != "nt":
-                temp.chmod(0o600)
-            os.replace(temp, STATE_FILE)
+            temp = STATE_DIR / f".connection.{os.getpid()}.{secrets.token_hex(4)}.tmp"
+            try:
+                temp.write_text(json.dumps(self.config), encoding="utf-8")
+                if os.name != "nt":
+                    temp.chmod(0o600)
+                _atomic_replace(temp, STATE_FILE)
+            finally:
+                temp.unlink(missing_ok=True)
         return url, entry
 
     def save(self, body, token, origin):
@@ -357,7 +450,7 @@ class Bridge:
         if origin != "null":
             raise PermissionError("editor must be a local file")
         with self.lock:
-            entry = self.config["files"].get(body.get("file"))
+            _, entry = self._lookup_file(body.get("file"))
             if not entry or not hmac.compare_digest(token, entry["token"]):
                 raise PermissionError("invalid editor capability")
             path = entry["path"]
@@ -378,32 +471,44 @@ class Bridge:
         with self.lock:
             self.prune()
             if route == "/claim":
-                # Auto-connect: an open file:// deck asks for its own token. The
-                # token only lets a page act as that deck's editor, and only the
-                # editor ever writes the file, so no paste step is needed.
+                # Auto-connect: an open file:// deck asks for its own token by
+                # proving it knows the deck's docId from disk. All checks run
+                # before mutating connection.json, with a uniform 403 refusal
+                # so callers cannot probe local filesystem paths.
                 if origin != "null":
                     raise PermissionError("editor must be a local file")
-                url = body.get("file")
-                if not isinstance(url, str) or not url.startswith("file:///"):
-                    raise ValueError("file URL required")
-                path = urllib.request.url2pathname(urllib.parse.urlparse(url).path)
-                registered, entry = self.register(path)
-                if registered != url:
-                    raise ValueError("file URL does not match its path")
-                return {"file": url, "token": entry["token"]}
+                claimed_id = body.get("docId")
+                if not isinstance(claimed_id, str) or not claimed_id:
+                    raise PermissionError("claim refused")
+                resolved, _ = _verify_claim_url(body.get("file"))
+                if resolved.suffix.lower() != ".html":
+                    raise PermissionError("claim refused")
+                try:
+                    text = resolved.read_text(encoding="utf-8")
+                except OSError:
+                    raise PermissionError("claim refused") from None
+                span = find_block(text)
+                if not span:
+                    raise PermissionError("claim refused")
+                disk_id = _disk_doc_id(text[span[0]:span[1]])
+                if not disk_id or not hmac.compare_digest(claimed_id, disk_id):
+                    raise PermissionError("claim refused")
+                registered, entry = self.register(resolved)
+                return {"file": registered, "token": entry["token"]}
             if route == "/tick":
                 if origin != "null":
                     raise PermissionError("editor must be a local file")
-                entry = self.config["files"].get(body.get("file"))
+                canonical_file, entry = self._lookup_file(body.get("file"))
                 if not entry or not hmac.compare_digest(token, entry["token"]):
                     raise PermissionError("invalid editor capability")
                 sid = body.get("sessionId")
                 if not isinstance(sid, str) or not sid or not isinstance(body.get("docId"), str):
                     raise ValueError("session and document identity required")
                 previous = self.sessions.get(sid)
-                if previous and (previous["file"] != body["file"] or previous["docId"] != body["docId"]):
+                if previous and (previous["file"] != canonical_file or previous["docId"] != body["docId"]):
                     raise ValueError("session identity changed; reconnect the page")
                 s = {k: body.get(k) for k in ("sessionId", "file", "docId", "title", "dirty", "canSave", "busy")}
+                s["file"] = canonical_file
                 s["pending"] = body.get("pending") if isinstance(body.get("pending"), int) else 0
                 ids = body.get("pendingIds")
                 if isinstance(ids, list) and all(isinstance(x, str) for x in ids):

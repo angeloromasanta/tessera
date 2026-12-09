@@ -102,7 +102,10 @@ def search_commons(q: str, n: int) -> list[dict]:
     d = fetch_json("https://commons.wikimedia.org/w/api.php?" + urllib.parse.urlencode(params))
     out = []
     for p in d.get("query", {}).get("pages", {}).values():
-        ii = p["imageinfo"][0]
+        infos = p.get("imageinfo") or []
+        if not infos:
+            continue
+        ii = infos[0]
         meta = ii.get("extmetadata", {})
         get = lambda k: re.sub(r"<[^>]+>", "", meta.get(k, {}).get("value", "")).strip()
         out.append({
@@ -212,7 +215,10 @@ def cmd_search(a):
 def cmd_pick(a):
     js = Path(a.results)
     data = json.loads(js.read_text(encoding="utf-8"))
-    c = data["candidates"][a.n - 1]
+    cands = data.get("candidates") or []
+    if not 1 <= a.n <= len(cands):
+        sys.exit(f"candidate {a.n} out of range (1..{len(cands)})")
+    c = cands[a.n - 1]
     md = js.parent
     raw = fetch(c["full"])
     im = Image.open(io.BytesIO(raw))
@@ -220,7 +226,8 @@ def cmd_pick(a):
     if im.width > a.max_width:
         im = im.convert("RGB") if ext == "jpg" else im
         im.thumbnail((a.max_width, a.max_width * 10))
-    out = md / f"{a.name}.{ext}"
+    safe_name = slug(a.name, 80)
+    out = md / f"{safe_name}.{ext}"
     if ext == "jpg":
         im.convert("RGB").save(out, quality=88)
     else:

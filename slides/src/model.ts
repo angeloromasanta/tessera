@@ -1293,7 +1293,9 @@ export function quizStats(
     const list = (picks as { picks?: unknown })?.picks
     if (!Array.isArray(list)) continue
     let score = 0
-    questions.forEach((q, i) => { if (Number(list[i]) === q.correct) score++ })
+    questions.forEach((q, i) => {
+      if (typeof list[i] === 'number' && Number.isInteger(list[i]) && list[i] === q.correct) score++
+    })
     sum += score
     count++
     const row = rows[score]
@@ -1325,6 +1327,46 @@ export function quizScoreOf(
  */
 export function remintPollCodes(elements: SlideElement[]): void {
   for (const el of elements) if (el.type === 'poll') el.code = pollCode()
+}
+
+/**
+ * Re-mint every poll code in `doc` consistently: slides that shared a code
+ * (such as a question and its `stateOf` state slide) receive the SAME new code
+ * so they stay linked, while distinct polls receive distinct fresh codes.
+ */
+export function remintDeckPollCodes(doc: Pick<TesseraDoc, 'slides'>): void {
+  const map = new Map<string, string>()
+  for (const slide of doc.slides) {
+    for (const el of slide.elements) {
+      if (el.type !== 'poll') continue
+      const prev = el.code
+      let next = prev ? map.get(prev) : undefined
+      if (!next) {
+        next = pollCode()
+        if (prev) map.set(prev, next)
+      }
+      el.code = next
+    }
+  }
+}
+
+/**
+ * Inject `<script>` preamble into an HTML document without preceding
+ * `<!DOCTYPE …>` (which would force Quirks Mode): prefer immediately inside
+ * `<head>`, then right after `<!DOCTYPE …>`, falling back to prepending.
+ */
+export function injectHtmlPreamble(html: string, preamble: string): string {
+  const headMatch = /<head\b[^>]*>/i.exec(html)
+  if (headMatch) {
+    const at = headMatch.index + headMatch[0].length
+    return html.slice(0, at) + preamble + html.slice(at)
+  }
+  const doctypeMatch = /^\s*<!doctype[^>]*>\s*/i.exec(html)
+  if (doctypeMatch) {
+    const at = doctypeMatch.index + doctypeMatch[0].length
+    return html.slice(0, at) + preamble + html.slice(at)
+  }
+  return preamble + html
 }
 
 export function defaultPoll(partial: Partial<PollElement> = {}, slide?: Slide): PollElement {
@@ -1516,7 +1558,7 @@ export function parseDoc(json: string): TesseraDoc | null {
         // dropping `collab` above: a fresh deck must not inherit live identity.
         // A SAVED deck keeps its codes across opens — otherwise the poll you
         // rehearsed with would not be the poll you present.
-        for (const slide of doc.slides as Slide[]) remintPollCodes(slide.elements)
+        remintDeckPollCodes(doc as TesseraDoc)
         // …and its own session, or two speakers running the same template would
         // steer each other's audiences from question to question.
         if (doc.poll?.session) doc.poll.session = pollSessionCode()

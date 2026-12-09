@@ -170,8 +170,9 @@ const pseudo = (s: string): string =>
   '⟧'
 
 function resolve(): string {
-  const saved = localStorage.getItem('tessera-lang')
-  if (saved) return saved
+  let saved: string | null = null
+  try { saved = localStorage.getItem('tessera-lang') } catch { /* storage unavailable */ }
+  if (saved && (hasLocale(saved) || saved === 'x-pseudo')) return saved
   const nav = navigator.language || 'en'
   if (hasLocale(nav)) return nav
   const base = nav.split('-')[0]
@@ -190,8 +191,10 @@ export const locale = (): string => activeLocale()
 
 /** Persist the override and switch. Callers re-render their own UI. */
 export function setLocale(code: string): void {
-  if (code === 'en') localStorage.removeItem('tessera-lang')
-  else localStorage.setItem('tessera-lang', code)
+  try {
+    if (code === 'en') localStorage.removeItem('tessera-lang')
+    else localStorage.setItem('tessera-lang', code)
+  } catch { /* storage unavailable */ }
   current = code
 }
 

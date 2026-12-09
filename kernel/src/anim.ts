@@ -220,7 +220,7 @@ const CONTROL = new Set(['duration', 'delay', 'ease', 'repeat', 'yoyo', 'overwri
 type Apply = (t: number) => void
 
 export class Tween {
-  private applies: Apply[] = []
+  private applies: Array<{ channel: string; fn: Apply }> = []
   private channels = new Set<string>()
   private elapsed = 0 // seconds, excludes delay
   private delay: number
@@ -259,51 +259,54 @@ export class Tween {
     const isEl = t instanceof HTMLElement || t instanceof SVGElement
     for (const [key, toVal] of Object.entries(this.vars)) {
       if (CONTROL.has(key) || toVal === undefined) continue
-      this.channels.add(key)
+      if (key !== 'attr') this.channels.add(key)
       if (!isEl) {
         // plain object tween (countUp state)
         const obj = t as Record<string, number>
         const f = (from[key] as number) ?? obj[key] ?? 0
         const lerp = lerper(f, toVal as number)
-        this.applies.push((p) => { obj[key] = lerp(p) as number })
+        this.applies.push({ channel: key, fn: (p) => { obj[key] = lerp(p) as number } })
         continue
       }
       const el = t as HTMLElement
       if (key === 'opacity') {
-        const f = from.opacity ?? parseFloat(getComputedStyle(el).opacity) ?? 1
+        const parsed = parseFloat(getComputedStyle(el).opacity)
+        const f = from.opacity ?? (Number.isFinite(parsed) ? parsed : 1)
         const lerp = lerper(Number(f), Number(toVal))
-        this.applies.push((p) => { el.style.opacity = String(lerp(p)) })
+        this.applies.push({ channel: key, fn: (p) => { el.style.opacity = String(lerp(p)) } })
       } else if (key === 'x') {
         const xf = xformOf(el)
         const f = Number(from.x ?? xf.x)
         const lerp = lerper(f, Number(toVal))
-        this.applies.push((p) => { xf.x = lerp(p) as number; writeXform(el) })
+        this.applies.push({ channel: key, fn: (p) => { xf.x = lerp(p) as number; writeXform(el) } })
       } else if (key === 'y') {
         const x = xformOf(el)
         const f = Number(from.y ?? x.y)
         const lerp = lerper(f, Number(toVal))
-        this.applies.push((p) => { x.y = lerp(p) as number; writeXform(el) })
+        this.applies.push({ channel: key, fn: (p) => { x.y = lerp(p) as number; writeXform(el) } })
       } else if (key === 'scale') {
         const x = xformOf(el)
         const f = Number(from.scale ?? x.scaleX)
         const lerp = lerper(f, Number(toVal))
         if (this.vars.transformOrigin) el.style.transformOrigin = String(this.vars.transformOrigin)
-        this.applies.push((p) => { const s = lerp(p) as number; x.scaleX = s; x.scaleY = s; writeXform(el) })
+        this.applies.push({ channel: key, fn: (p) => { const s = lerp(p) as number; x.scaleX = s; x.scaleY = s; writeXform(el) } })
       } else if (key === 'color') {
         const f = String(from.color ?? getComputedStyle(el).color)
         const lerp = lerper(f, String(toVal))
-        this.applies.push((p) => { el.style.color = String(lerp(p)) })
+        this.applies.push({ channel: key, fn: (p) => { el.style.color = String(lerp(p)) } })
       } else if (key === 'strokeDashoffset') {
         const f = from.strokeDashoffset ?? getComputedStyle(el).strokeDashoffset
         const lerp = lerper(parseFloat(String(f)) || 0, Number(toVal))
-        this.applies.push((p) => { el.style.strokeDashoffset = String(lerp(p)) })
+        this.applies.push({ channel: key, fn: (p) => { el.style.strokeDashoffset = String(lerp(p)) } })
       } else if (key === 'attr') {
         const toAttrs = toVal as Record<string, string | number>
         const fromAttrs = (from.attr ?? {}) as Record<string, string | number>
         for (const [name, tv] of Object.entries(toAttrs)) {
+          const ch = `attr:${name}`
+          this.channels.add(ch)
           const fv = fromAttrs[name] ?? el.getAttribute(name) ?? 0
           const lerp = lerper(fv, tv)
-          this.applies.push((p) => el.setAttribute(name, String(lerp(p))))
+          this.applies.push({ channel: ch, fn: (p) => el.setAttribute(name, String(lerp(p))) })
         }
       } else if (key === 'motionPath') {
         const mp = toVal as { path: string; speeds?: number[] }
@@ -311,21 +314,31 @@ export class Tween {
         const sample = samplePath(d, mp.speeds)
         if (sample) {
           const x = xformOf(el)
-          this.applies.push((p) => {
-            const pt = sample(p)
-            x.x = pt.x
-            x.y = pt.y
-            writeXform(el)
+          this.applies.push({
+            channel: key,
+            fn: (p) => {
+              const pt = sample(p)
+              x.x = pt.x
+              x.y = pt.y
+              writeXform(el)
+            },
           })
         }
       }
     }
-    // per-channel overwrite: a newer tween on the same target owns its channels
+    // per-channel overwrite: a newer tween on the same target owns only its overlapping channels
     for (const other of tweensOf(this.target)) {
       if (other === this || other.dead) continue
-      if ([...this.channels].some((c) => other.channels.has(c))) other.kill()
+      let dropped = false
+      for (const c of this.channels) {
+        if (other.channels.delete(c)) dropped = true
+      }
+      if (dropped) {
+        other.applies = other.applies.filter((a) => other.channels.has(a.channel))
+        if (!other.channels.size) other.kill()
+      }
     }
-    this.applies.forEach((a) => a(0))
+    this.applies.forEach((a) => a.fn(0))
   }
 
   /** 0..1 across the whole lifetime (repeats count as complete). */
@@ -359,7 +372,7 @@ export class Tween {
       t = this.yoyo && c % 2 === 1 ? 1 - frac : frac
     }
     const eased = this.ease(t)
-    for (const a of this.applies) a(eased)
+    for (const a of this.applies) a.fn(eased)
     this.vars.onUpdate?.()
     if (done) {
       this.dead = true
@@ -414,10 +427,12 @@ function tickerOn() {
 
 function loop(now: number) {
   if (manual) { running = false; return }
-  // clamp long gaps (throttled tabs) so loops don't leap wildly
-  const dt = Math.min((now - last) / 1000, 0.25) * timeScale
+  // clamp long gaps (throttled tabs) and negative deltas so loops don't leap wildly
+  const dt = Math.max(0, Math.min((now - last) / 1000, 0.25)) * timeScale
   last = now
-  for (const tw of [...live]) tw.tick(dt)
+  for (const tw of [...live]) {
+    try { tw.tick(dt) } catch (err) { console.error(err); tw.kill() }
+  }
   if (live.size) requestAnimationFrame(loop)
   else running = false
 }
