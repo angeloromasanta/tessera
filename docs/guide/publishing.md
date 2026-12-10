@@ -118,7 +118,10 @@ the deck as `poll.follow`; it gives the deck a join code if it has none). While
 presenting, the deck then sends the slide on screen to the poll service at
 each change (`POST /api/follow`, one request per change), and every laptop
 that opened the audience copy goes there. A viewer may look back (a "Back to
-the speaker" pill returns), never ahead of the furthest slide shown. The join
+the speaker" pill returns), never ahead of the furthest slide shown, unless
+**Present ▾ → Laptops may skip ahead** is on (`poll.followAhead`; it takes
+effect at once, also mid-talk; turning it off sends laptops that were past
+the limit back to the speaker). The join
 page (the QR the phones scan) shows "Follow the slides on this device ↗"
 while following is on.
 

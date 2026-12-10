@@ -49,7 +49,7 @@ every write, coalesced to one per 400 ms per channel. A socket opened with
 the socket's hibernation tag.
 
 **Laptops following the slides** (`src/api/follow.js`). The presenting deck
-POSTs `/api/follow {s, on, slide, furthest, url}` (lecturer key) at each slide
+POSTs `/api/follow {s, on, ahead, slide, furthest, url}` (lecturer key) at each slide
 change; the `s:CODE` object stores it in `kv.followJson` and pushes
 `{"t":"follow", on, slide, furthest, url, at}` to every `/api/live?s=CODE&ch=follow`
 socket, and to a follow socket when it connects. A laptop therefore costs one

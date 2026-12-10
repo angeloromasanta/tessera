@@ -629,7 +629,7 @@ export async function publishFollow(
   const host = pollHost(opts.service ? { service: opts.service } : undefined)
   if (!host) return false
   const url = audienceLink(doc)
-  const payload = JSON.stringify({ s: session, on: state.on, slide: state.slide, furthest: state.furthest, url: url || undefined })
+  const payload = JSON.stringify({ s: session, on: state.on, ahead: !!doc.poll?.followAhead, slide: state.slide, furthest: state.furthest, url: url || undefined })
   if (!opts.force && payload === lastFollow) return true
   lastFollow = payload
   try {

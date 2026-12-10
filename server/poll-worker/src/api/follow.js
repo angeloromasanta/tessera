@@ -1,5 +1,7 @@
 // GET  /api/follow?s=CODE  → { follow: { on, slide, furthest, url, at } | null }
-// POST /api/follow  { s, on, slide, furthest, url }  → { ok: true }
+// POST /api/follow  { s, on, ahead, slide, furthest, url }  → { ok: true }
+//   `ahead`: laptops may go past the furthest slide shown (off: look back only).
+//   A POST without slide/furthest keeps the stored ones (a toggle in the editor).
 //
 // Laptops following the slides (the audience view). The presenting deck POSTs
 // the slide on screen at every slide change while "Audience can follow" is on;
@@ -23,7 +25,7 @@ const SLIDE_ID = /^[A-Za-z0-9_.:-]{1,80}$/
 
 /** Keep only what a laptop needs, at sizes it can use. */
 export function cleanFollow(b) {
-  const out = { on: !!b?.on }
+  const out = { on: !!b?.on, ahead: !!b?.ahead }
   const slide = String(b?.slide ?? '')
   if (SLIDE_ID.test(slide)) out.slide = slide
   const furthest = String(b?.furthest ?? '')

@@ -274,4 +274,9 @@ export const ja: Catalog = {
   "Laptops no longer follow the slides": "ノートPCはスライドを追従しなくなりました",
   "Laptops follow once the deck has an audience link: publish an audience copy (publish.py audience), or present from the hosted deck": "聴衆用リンクができるとノートPCが追従できます：聴衆用コピーを公開する（publish.py audience）か、ホストされたデッキから発表してください",
   "Laptops can follow: the join page ({code}) offers the slides. Link copied: {url}": "ノートPCが追従できます：参加ページ ({code}) でスライドが開けます。リンクをコピーしました: {url}",
+  "Laptops may skip ahead": "ノートPCの先読みを許可",
+  "Off: laptops can look back but never past the furthest slide you have shown. On: they can browse the whole deck. Changes take effect at once, also during the talk.": "オフ：ノートPCは前のスライドは見られますが、表示済みの最も先のスライドより先へは進めません。オン：デッキ全体を閲覧できます。発表中でもすぐに反映されます。",
+  "Laptops may skip ahead ✓": "ノートPCの先読みを許可 ✓",
+  "Laptops can now browse the whole deck": "ノートPCでデッキ全体を閲覧できるようになりました",
+  "Laptops can look back, never past the furthest slide shown": "ノートPCは前のスライドを見られますが、表示済みの最も先のスライドより先へは進めません",
 }

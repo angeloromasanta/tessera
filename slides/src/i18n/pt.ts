@@ -277,4 +277,9 @@ export const pt: Catalog = {
   "Laptops no longer follow the slides": "Os portáteis já não seguem os diapositivos",
   "Laptops follow once the deck has an audience link: publish an audience copy (publish.py audience), or present from the hosted deck": "Os portáteis podem seguir quando a apresentação tiver uma ligação para o público: publique uma cópia para o público (publish.py audience) ou apresente a partir da apresentação alojada",
   "Laptops can follow: the join page ({code}) offers the slides. Link copied: {url}": "Os portáteis podem seguir: a página de acesso ({code}) oferece os diapositivos. Ligação copiada: {url}",
+  "Laptops may skip ahead": "Os portáteis podem avançar",
+  "Off: laptops can look back but never past the furthest slide you have shown. On: they can browse the whole deck. Changes take effect at once, also during the talk.": "Desligado: os portáteis podem voltar atrás, nunca além do diapositivo mais avançado mostrado. Ligado: podem percorrer toda a apresentação. Aplica-se de imediato, também durante a apresentação.",
+  "Laptops may skip ahead ✓": "Os portáteis podem avançar ✓",
+  "Laptops can now browse the whole deck": "Os portáteis já podem percorrer toda a apresentação",
+  "Laptops can look back, never past the furthest slide shown": "Os portáteis podem voltar atrás, nunca além do diapositivo mais avançado mostrado",
 }

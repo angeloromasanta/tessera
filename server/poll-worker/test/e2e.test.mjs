@@ -160,7 +160,14 @@ try {
   // bad ids and urls are dropped, not stored
   r = await post('/api/follow', { s: S, on: true, slide: '<x>', url: 'javascript:alert(1)' }, true)
   d = await r.json()
-  assert.equal(d.follow.slide, undefined); assert.equal(d.follow.url, undefined)
+  assert.equal(d.follow.slide, 's4', 'a bad id keeps the stored slide'); assert.equal(d.follow.url, undefined)
+  // skipping ahead: a toggle without a slide keeps the slide and reaches the laptop
+  const lap2 = socket('s=' + S + '&ch=follow')
+  await lap2.opened
+  lap2.msgs.length = 0
+  await post('/api/follow', { s: S, on: true, ahead: true }, true)
+  assert.ok(await lap2.waitFor((m) => m.includes('"ahead":true') && m.includes('"slide":"s4"')), 'ahead pushed, slide kept')
+  lap2.ws.close()
   assert.equal((await (await get(`/api/follow?s=${S}`)).json()).follow.on, true)
   lap.ws.close(); late.ws.close()
   // a join code nobody has asked a question on yet still offers the slides

@@ -274,4 +274,9 @@ export const fr: Catalog = {
   "Laptops no longer follow the slides": "Les ordinateurs ne suivent plus les diapositives",
   "Laptops follow once the deck has an audience link: publish an audience copy (publish.py audience), or present from the hosted deck": "Les ordinateurs pourront suivre quand la présentation aura un lien public : publiez une copie pour le public (publish.py audience) ou présentez depuis la présentation hébergée",
   "Laptops can follow: the join page ({code}) offers the slides. Link copied: {url}": "Les ordinateurs peuvent suivre : la page d’accès ({code}) propose les diapositives. Lien copié : {url}",
+  "Laptops may skip ahead": "Les ordinateurs peuvent avancer",
+  "Off: laptops can look back but never past the furthest slide you have shown. On: they can browse the whole deck. Changes take effect at once, also during the talk.": "Désactivé : les ordinateurs peuvent revenir en arrière, jamais au-delà de la diapositive la plus avancée montrée. Activé : ils peuvent parcourir toute la présentation. Prend effet aussitôt, même pendant l’exposé.",
+  "Laptops may skip ahead ✓": "Les ordinateurs peuvent avancer ✓",
+  "Laptops can now browse the whole deck": "Les ordinateurs peuvent maintenant parcourir toute la présentation",
+  "Laptops can look back, never past the furthest slide shown": "Les ordinateurs peuvent revenir en arrière, jamais au-delà de la diapositive la plus avancée montrée",
 }

@@ -12,7 +12,7 @@
 - **Laptops follow the slides.** Present ▾ → Let laptops follow the slides:
   the room opens the audience copy (`publish.py audience`, offered on the join
   page) and their laptops go where the presenter goes; they can look back,
-  never ahead. One WebSocket per laptop and one request per slide change
+  never ahead (Laptops may skip ahead lifts that, also mid-talk). One WebSocket per laptop and one request per slide change
   (`/api/follow`, a `follow` live channel). Needs the worker deployed with this
   release.
 

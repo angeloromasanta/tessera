@@ -6,7 +6,8 @@
 //
 // The show goes wherever the presenter goes. The viewer may look back on their
 // own (a "Back to the speaker" pill brings them back) but never ahead of the
-// furthest slide the presenter has shown: the slides past it are hidden.
+// furthest slide the presenter has shown: the slides past it are hidden,
+// unless the presenter lets laptops skip ahead (`ahead`, doc.poll.followAhead).
 //
 // Cost: ONE WebSocket to the poll service (/api/live?s=CODE&ch=follow), which
 // is one request; every slide change arrives inside a message on it, so a
@@ -22,7 +23,7 @@ import { setNoKeyPrompts } from './poll'
 import { exposeApi } from './legacy'
 import { t } from './i18n'
 
-interface FollowState { on: boolean; slide?: string; furthest?: string }
+interface FollowState { on: boolean; ahead?: boolean; slide?: string; furthest?: string }
 
 /** Keep-alive while connected; answered by the service without waking it. */
 const PING_MS = 30_000
@@ -48,13 +49,14 @@ export function audienceMode(doc: TesseraDoc) {
   let viewing = ''
   let following = true
   let on = false
+  let ahead = false
 
   /** Hide every walked slide past the furthest one shown (the author's hidden
    *  slides stay hidden). Before the presenter has shown anything: slide 1. */
   const lock = (commit: boolean) => {
     const fi = furthest ? store.doc.slides.findIndex((s) => s.id === furthest) : -1
     const first = store.doc.slides.findIndex((s) => !s.stateOf && !authorHidden.has(s.id))
-    const limit = fi >= 0 ? fi : Math.max(0, first)
+    const limit = ahead ? store.doc.slides.length - 1 : fi >= 0 ? fi : Math.max(0, first)
     const changes: [number, boolean][] = []
     store.doc.slides.forEach((s, i) => {
       if (s.stateOf) return
@@ -111,9 +113,17 @@ export function audienceMode(doc: TesseraDoc) {
 
   const apply = (f: FollowState) => {
     on = f.on
+    const opened = !!f.ahead !== ahead
+    ahead = !!f.ahead
     if (f.furthest && f.furthest !== furthest && store.doc.slides.some((s) => s.id === f.furthest)) {
       furthest = f.furthest
       lock(true)
+    } else if (opened) lock(true)
+    // skipping ahead was turned off while this laptop was past the limit
+    const vi = store.doc.slides.findIndex((s) => s.id === viewing)
+    if (opened && !ahead && vi >= 0 && store.doc.slides[vi].hidden && current) {
+      following = true
+      setTimeout(() => show?.goToId(current!), 0)
     }
     if (f.slide && store.doc.slides.some((s) => s.id === f.slide)) {
       const moved = f.slide !== current

@@ -274,4 +274,9 @@ export const zhHans: Catalog = {
   "Laptops no longer follow the slides": "笔记本电脑不再跟随幻灯片",
   "Laptops follow once the deck has an audience link: publish an audience copy (publish.py audience), or present from the hosted deck": "演示文稿有观众链接后笔记本电脑即可跟随：发布观众副本（publish.py audience），或从托管的演示文稿进行演示",
   "Laptops can follow: the join page ({code}) offers the slides. Link copied: {url}": "笔记本电脑可以跟随：加入页面 ({code}) 提供幻灯片。链接已复制：{url}",
+  "Laptops may skip ahead": "允许笔记本电脑往前翻",
+  "Off: laptops can look back but never past the furthest slide you have shown. On: they can browse the whole deck. Changes take effect at once, also during the talk.": "关闭：笔记本电脑可以往回看，但不能超过你已展示的最远一页。开启：可以浏览整个演示文稿。立即生效，演讲中也可切换。",
+  "Laptops may skip ahead ✓": "允许笔记本电脑往前翻 ✓",
+  "Laptops can now browse the whole deck": "笔记本电脑现在可以浏览整个演示文稿",
+  "Laptops can look back, never past the furthest slide shown": "笔记本电脑可以往回看，不能超过已展示的最远一页",
 }

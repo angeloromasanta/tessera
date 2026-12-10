@@ -656,6 +656,9 @@ furthest are marked hidden (so the show's walk skips them), one WebSocket
 `/api/live?s=CODE&ch=follow` brings `{t:"follow"}` messages (reconnect with
 backoff, 30 s pings), `startPresentation(…, { audience, onSlide })` follows
 with `goToId`, and a pill brings a viewer who looked back to the speaker.
+`poll.followAhead` (Present ▾ → Laptops may skip ahead) rides in every POST
+as `ahead` and lifts the lock; a POST without a slide (a toggle from the
+editor) keeps the stored slide.
 `audienceShow` in `present.ts` stops such a show from publishing to the
 session or follow, claiming the code, asking for the lecturer key (S and K are
 inert) and reading poll answers. `audienceLink` is `poll.audienceUrl`, else

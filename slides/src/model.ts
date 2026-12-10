@@ -726,6 +726,10 @@ export interface TesseraDoc {
      * Toggled in the editor's Present menu; saved with the deck.
      */
     follow?: boolean
+    /** Following laptops may also go past the furthest slide shown. Off (the
+     *  default): they can look back, never ahead. Sent live with every slide,
+     *  so it can change during the talk. */
+    followAhead?: boolean
     /** Where the audience copy is published (publish.py audience writes it):
      *  the join page offers this link while following is on. */
     audienceUrl?: string

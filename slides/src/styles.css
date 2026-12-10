@@ -1700,3 +1700,5 @@ body.ed-phone-on .ed-recover { display: none; }
   transition: opacity .2s, transform .2s;
 }
 .tessera-follow-pill.show { opacity: 1; pointer-events: auto; transform: translateX(-50%); }
+/* Present ▾: "Laptops may skip ahead" only while laptops follow */
+.ed-present:not(.has-follow) .ed-follow-only { display: none; }

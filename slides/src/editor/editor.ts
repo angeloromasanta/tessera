@@ -313,6 +313,9 @@ export class Editor {
       item(ICONS.laptop, t('Let laptops follow the slides'),
         t('The room opens the slides on their laptops and follows you: they can look back, never ahead. One request per slide change on the poll service, however many laptops follow.'),
         () => void this.toggleFollow(), 'ed-follow-item')
+      item('', t('Laptops may skip ahead'),
+        t('Off: laptops can look back but never past the furthest slide you have shown. On: they can browse the whole deck. Changes take effect at once, also during the talk.'),
+        () => void this.toggleFollow('ahead'), 'ed-follow-only ed-follow-ahead-item')
     })
     const paintJoin = () => {
       const code = this.store.doc.poll?.session
@@ -322,6 +325,9 @@ export class Editor {
       if (label) label.textContent = code ? t('Join code: {code}', { code }) : t('Join code')
       const follow = wrap.querySelector('.ed-follow-item span')
       if (follow) follow.textContent = this.store.doc.poll?.follow ? t('Laptops follow the slides ✓') : t('Let laptops follow the slides')
+      group.classList.toggle('has-follow', !!this.store.doc.poll?.follow)
+      const ahead = wrap.querySelector('.ed-follow-ahead-item span')
+      if (ahead) ahead.textContent = this.store.doc.poll?.followAhead ? t('Laptops may skip ahead ✓') : t('Laptops may skip ahead')
     }
     paintJoin()
     this.store.on('doc', paintJoin)
@@ -332,7 +338,23 @@ export class Editor {
   /** Present ▾ → laptops follow the slides (doc.poll.follow, saved with the
    *  deck). Turning it on gives the deck a join code if it has none and tells
    *  the service at once, so the join page offers the audience link. */
-  private async toggleFollow() {
+  private async toggleFollow(what: 'follow' | 'ahead' = 'follow') {
+    if (what === 'ahead') {
+      const open = !this.store.doc.poll?.followAhead
+      this.store.commit(() => {
+        const p = (this.store.doc.poll ??= {})
+        if (open) p.followAhead = true
+        else delete p.followAhead
+      })
+      try {
+        await publishFollow(this.store.doc, { on: !!this.store.doc.poll?.follow }, { force: true })
+      } catch (e) {
+        this.toast(t('Could not reach the poll service: {error}', { error: String((e as Error)?.message ?? e) }))
+        return
+      }
+      this.toast(open ? t('Laptops can now browse the whole deck') : t('Laptops can look back, never past the furthest slide shown'))
+      return
+    }
     const next = !this.store.doc.poll?.follow
     this.store.commit(() => {
       const p = (this.store.doc.poll ??= {})

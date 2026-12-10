@@ -388,7 +388,10 @@ export class Space extends DurableObject {
    *  phones are not re-read at every slide. */
   followSet(next) {
     const prev = this.followGet()
+    // a toggle from the editor sends no slide: keep where the show is
     const f = { ...next, at: new Date().toISOString() }
+    if (!f.slide && prev?.slide) f.slide = prev.slide
+    if (!f.furthest && prev?.furthest) f.furthest = prev.furthest
     this.sql.exec(`INSERT OR REPLACE INTO kv (k, v) VALUES ('followJson', ?)`, JSON.stringify(JSON.stringify(f)))
     this.touch()
     const msg = JSON.stringify({ t: 'follow', ...f })
