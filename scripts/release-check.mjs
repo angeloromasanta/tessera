@@ -29,6 +29,7 @@ const ALLOW_LINE = [
   /nyblnet\/bento|bento\.page/,                      // the README / OVERVIEW credit
   /github\.com\/angeloromasanta\/tessera/,           // the project's own URL
   /OLD_LECTURER_HEADER\s*=\s*'x-bento-lecturer'/,    // kit pages talking to an old service
+  /type="tessera\/deflate-b64">[A-Za-z0-9+\/=]*/,     // the shell's compressed runtime: its bytes can spell anything; its source (slides/src) is linted
 ];
 // Binary or bundled payloads are checked by name only.
 const SKIP = /\.(png|jpe?g|gif|webp|woff2?|ttf|otf|ico|pdf|pptx|zip)$/i;

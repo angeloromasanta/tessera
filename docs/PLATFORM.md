@@ -66,8 +66,9 @@ writers write the names above, except that an existing document keeps the
 - The bridge (`scripts/agent-bridge.py`) is NOT frozen code but it serves
   frozen shells: it keeps accepting every `/save`, `/tick` and `/claim` form a
   shipped shell sends — the JSON `/save {file, docId, html}` without a base, a
-  `/tick` with only a `pending` count — alongside the current raw-body `/save`
-  with a base version (`docs/agent-live.md`, "Saving").
+  `/tick` with only a `pending` count, a `/tick` without `hold` (answered at
+  once), a read without options (the whole document) — alongside the current
+  raw-body `/save` with a base version (`docs/agent-live.md`, "Saving").
 - Autosave (IndexedDB) keeps a latest-recovery snapshot + a capped version
   timeline, keyed by `docId`. Read-only players skip autosave.
 - Password-protected docs use the `tessera/enc` envelope (PBKDF2-SHA-256 300k →

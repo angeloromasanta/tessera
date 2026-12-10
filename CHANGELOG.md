@@ -2,6 +2,14 @@
 
 ## Unreleased
 
+- **Faster live agent edits.** The open editor holds its bridge tick open, so
+  an agent's command lands at once instead of at the next 750 ms tick, and a
+  background tab stays connected. `slide.py` reads the open deck without its
+  assets for the everyday commands (`ls`, `get`, `text`, `set`, `push`,
+  `requests`, …): 0.5 MB instead of 13 MB on a big deck, about twice as fast
+  per command, and no 13 MB copy in the editor per command. Older shells
+  keep working as before; re-host a deck (`upgrade-deck.mjs`) to get it.
+
 - **Annotation boxes.** N (or Annotate above the slide) puts a dashed yellow
   note box on the slide: sketch where a chart, a timeline or a picture should
   go and ask the agent to build it. Boxes are `annotation: true` text elements:

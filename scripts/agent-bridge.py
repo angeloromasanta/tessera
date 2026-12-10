@@ -69,8 +69,13 @@ SESSION_TTL = 3600  # seconds a silent page is remembered
 COMMAND_TTL = 1800  # seconds a command outlives its wait, for /result and same-ID retries
 LISTEN_GRACE = 30  # seconds a listener counts as present after its last /wait
 # 2: raw-body /save with a base version (409 on a changed file), pendingIds,
-# one tab per docId. `start` replaces a running bridge older than this.
-VERSION = 2
+# one tab per docId. 3: held /tick (`hold`), read options pass through.
+# `start` replaces a running bridge older than this.
+VERSION = 3
+SAVE_VERSION = 2  # the /save wire form the editor may use (see agent-live.md)
+# Longest a /tick is held open waiting for a command (seconds). It stays well
+# inside the 6 s a session counts as live, and `seen` is refreshed while held.
+HOLD_MAX = 4.0
 
 
 def base_url():
@@ -461,6 +466,16 @@ class Bridge:
             stale(path)
         return {"saved": True, **result}
 
+    def next_command(self, sid):
+        """The command waiting for tab `sid`, marked delivered. A delivered
+        command without a result is handed out again on the next tick (a lost
+        reply, or a held tick the tab gave up on): the editor deduplicates by id."""
+        for (target, _), command in self.commands.items():
+            if target == sid and "result" not in command and command["expires"] > time.time():
+                command["delivered"] = True
+                return command
+        return None
+
     def unreported(self, key, sessions):
         seen = self.reported.get(key, {})
         return [(s, [r for r in s["pendingIds"] if r not in seen]) for s in sessions]
@@ -525,17 +540,31 @@ class Bridge:
                 if s["pendingIds"] and (not previous or previous.get("pendingIds") != s["pendingIds"]):
                     self.lock.notify_all()  # wake /wait
                 self.sessions[sid] = s
-                flags = {"listening": self.listening(s["file"]), "saveVersion": VERSION}
+                flags = {"listening": self.listening(s["file"]), "saveVersion": SAVE_VERSION, "hold": True}
                 reply = body.get("reply")
                 if isinstance(reply, dict):
                     command = self.commands.get((sid, reply.get("commandId")))
                     if command and command.get("delivered") and "result" not in command:
                         command["result"] = reply.get("result")
                         self.lock.notify_all()
-                for (target, _), command in self.commands.items():
-                    if target == sid and "result" not in command and command["expires"] > time.time():
-                        command["delivered"] = True
-                        return {"command": command["wire"], **flags}
+                command = self.next_command(sid)
+                if command:
+                    return {"command": command["wire"], **flags}
+                # Held tick (shells built 2026-12-10 on send `hold`, seconds):
+                # wait here for a command instead of answering at once, so a
+                # command reaches the tab the moment it is asked for, not at
+                # its next 750 ms tick. `seen` stays fresh while held.
+                hold = body.get("hold")
+                if isinstance(hold, (int, float)) and not isinstance(hold, bool) and hold > 0:
+                    limit = time.time() + min(float(hold), HOLD_MAX)
+                    while (left := limit - time.time()) > 0:
+                        self.lock.wait(timeout=min(.5, left))
+                        if self.sessions.get(sid) is s:
+                            s["seen"] = time.time()
+                        command = self.next_command(sid)
+                        if command:
+                            return {"command": command["wire"], **flags, "listening": self.listening(s["file"])}
+                    flags["listening"] = self.listening(s["file"])
                 return flags
             if origin is not None or not hmac.compare_digest(token, self.config["cliToken"]):
                 raise PermissionError("CLI capability required")
@@ -625,6 +654,7 @@ class Bridge:
                 command = {"wire": wire, "asked": asked}
                 self.commands[(sid, command_id)] = command
             command["expires"] = time.time() + 15
+            self.lock.notify_all()  # wake the tab's held /tick
             while "result" not in command and command["expires"] > time.time():
                 self.lock.wait(timeout=.5)
             if "result" in command:
@@ -647,6 +677,15 @@ class Handler(BaseHTTPRequestHandler):
         return urllib.parse.urlsplit(self.path).path
 
     def reply(self, status, data):
+        # The tab may have given up on a held tick (it ends one early when it
+        # has news to report): its socket is gone, and the command it held is
+        # handed out again on the next tick.
+        try:
+            self._reply(status, data)
+        except (BrokenPipeError, ConnectionResetError, ConnectionAbortedError):
+            pass
+
+    def _reply(self, status, data):
         encoded = json.dumps(data).encode()
         self.send_response(status)
         self.send_header("Content-Type", "application/json")
@@ -658,10 +697,7 @@ class Handler(BaseHTTPRequestHandler):
             self.send_header("Access-Control-Allow-Private-Network", "true")
         self.send_header("Content-Length", str(len(encoded)))
         self.end_headers()
-        try:
-            self.wfile.write(encoded)
-        except (BrokenPipeError, ConnectionResetError):
-            pass
+        self.wfile.write(encoded)
 
     def do_OPTIONS(self):
         self.reply(200 if self.route() in EDITOR_ROUTES and self.headers.get("Origin") == "null" else 403, {})
@@ -705,6 +741,8 @@ def main():
     p = sub.add_parser("read")
     p.add_argument("session")
     p.add_argument("--out", required=True, help="write the snapshot under the deck's build/ directory")
+    p.add_argument("--no-assets", action="store_true",
+                   help="leave asset contents out (their keys and sizes come as assetSizes): a fraction of the size")
     p = sub.add_parser("patch")
     p.add_argument("session")
     p.add_argument("json")
@@ -741,7 +779,8 @@ def main():
     elif args.cmd == "select":
         result = call("/select", {"sessionId": args.session})
     elif args.cmd == "read":
-        result = call("/request", {"sessionId": args.session, "kind": "read"})
+        result = call("/request", {"sessionId": args.session, "kind": "read",
+                                   **({"request": {"options": {"assets": "keys"}}} if args.no_assets else {})})
         if "doc" in result:
             target = Path(args.out)
             target.parent.mkdir(parents=True, exist_ok=True)

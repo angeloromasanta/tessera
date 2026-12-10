@@ -1,4 +1,4 @@
-import { AgentEditor } from './agent-editor'
+import { AgentEditor, type ReadOptions } from './agent-editor'
 import type { Store } from './store'
 import { pendingRequests, signalIds } from './requests'
 import { hasFileHandle, currentFileName, isEncryptionActive } from './save'
@@ -66,7 +66,7 @@ export function connectAgentBridge(store: Store, flush: () => void, presenting: 
    *  pieces, `json` the document they carry. */
   let saveToFile: (parts: string[], json: string) => Promise<BridgeSave> = async () => ({ status: 'failed' })
   const api = {
-    version: 1, read: () => agent.read(), apply: agent.apply.bind(agent), goTo,
+    version: 1, read: (options?: ReadOptions) => agent.read(options), apply: agent.apply.bind(agent), goTo,
     get sessionId() { return sessionId },
     saveToFile: (parts: string[], json: string) => saveToFile(parts, json),
   }
@@ -100,6 +100,19 @@ export function connectAgentBridge(store: Store, flush: () => void, presenting: 
     window.dispatchEvent(new CustomEvent('tessera-agent-listening', { detail: on }))
   }
   let misses = 0
+  // Held ticks (a bridge that says `hold`): the bridge keeps the tick open
+  // until a command comes, so a command lands at once instead of at the next
+  // 750 ms tick. What the tick reported must not go stale while held: a new
+  // or edited request (listeners wait on it) or the first save (canSave)
+  // ends the hold early and the next tick reports it. A command the bridge
+  // wrote into an ended hold is handed out again on the next tick.
+  const HOLD = 3
+  let bridgeHolds = false
+  let held: AbortController | null = null
+  let reported = ''
+  const report = () => JSON.stringify([signalIds(store.doc), hasFileHandle() || bridgeSaves])
+  const recheck = () => { if (held && report() !== reported) held.abort('news') }
+  store.on('doc', recheck)
   const disconnect = () => {
     token = ''; pending = null; sessionId = crypto.randomUUID()
     try { localStorage.removeItem(storageKey) } catch { /* optional */ }
@@ -154,6 +167,7 @@ export function connectAgentBridge(store: Store, flush: () => void, presenting: 
       const body = await r.json().catch(() => ({}))
       if (typeof body.token === 'string') base = { token: body.token, json }
       bridgeSaves = true
+      recheck()
       return { status: 'saved' }
     } catch { return { status: 'failed' } }
   }
@@ -174,6 +188,8 @@ export function connectAgentBridge(store: Store, flush: () => void, presenting: 
   })
   async function tick() {
     if (stopped) return
+    let delay = 0, command = false, spun = false
+    const started = Date.now()
     const name = currentFileName()
     // Saved under another name ("Save a copy…", "Duplicate as new deck…"): this
     // tab no longer IS the file its URL names. Stay disconnected — re-claiming
@@ -186,12 +202,18 @@ export function connectAgentBridge(store: Store, flush: () => void, presenting: 
     if (token && !off) {
       const usedToken = token
       const usedSession = sessionId
+      const sent = pending
+      const hold = bridgeHolds && !sent ? HOLD : 0
+      const ctrl = new AbortController()
+      const timer = window.setTimeout(() => ctrl.abort(), 8000 + hold * 1000)
+      if (hold) held = ctrl
       try {
         const pendingIds = signalIds(store.doc)
+        reported = report()
         const response = await fetch(`${BRIDGE}/tick`, {
           method: 'POST', headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${usedToken}` },
-          body: JSON.stringify({ sessionId, file, docId: store.doc.docId, title: store.doc.title, dirty: store.dirty, canSave: hasFileHandle() || bridgeSaves, busy: busy(), pending: pendingRequests(store.doc), pendingIds, reply: pending }),
-          signal: AbortSignal.timeout(8000),
+          body: JSON.stringify({ sessionId, file, docId: store.doc.docId, title: store.doc.title, dirty: store.dirty, canSave: hasFileHandle() || bridgeSaves, busy: busy(), pending: pendingRequests(store.doc), pendingIds, reply: sent, ...(hold ? { hold } : {}) }),
+          signal: ctrl.signal,
         })
         // A stale token (bridge state reset): drop it and claim a fresh one.
         if (response.status === 403) { if (usedToken === token) disconnect(); throw Error('capability refused') }
@@ -199,22 +221,36 @@ export function connectAgentBridge(store: Store, flush: () => void, presenting: 
         const body = await response.json()
         if (usedToken !== token || usedSession !== sessionId) throw Error('connection changed')
         saveVersion = typeof body.saveVersion === 'number' ? body.saveVersion : 0
-        pending = null
+        bridgeHolds = body.hold === true
+        if (pending === sent) pending = null
         status(true)
         setListening(!!body.listening)
+        spun = !!hold && !body.command && Date.now() - started < 100
         if (body.command) {
           const c = body.command
           let result: unknown
           try {
-            result = c.kind === 'read' ? agent.read() : c.kind === 'patch' ? agent.apply(c.request) : { status: 'invalid' }
+            result = c.kind === 'read' ? agent.read(c.request?.options) : c.kind === 'patch' ? agent.apply(c.request) : { status: 'invalid' }
           } catch (error) { result = { status: 'invalid', message: String(error) } }
           pending = { commandId: c.id, result }
+          command = true
           status(true)
         }
-      } catch { status(false); setListening(false) }
+      } catch {
+        // A hold ended early on purpose is not a lost connection.
+        if (ctrl.signal.reason !== 'news') { status(false); setListening(false); delay = 750 }
+      } finally { window.clearTimeout(timer); if (held === ctrl) held = null }
     }
     // Without a bridge, probe quietly: 2 s at first, backing off to 5 s.
-    window.setTimeout(() => void tick(), pending ? 50 : token ? 750 : Math.min(5000, 2000 + misses * 500))
+    if (!token) delay = Math.min(5000, 2000 + misses * 500)
+    else if (pending) delay = command ? 0 : 50
+    else if (!bridgeHolds) delay = 750
+    else if (spun) delay = 250  // a hold that did not hold: never spin
+    // A held tick answers at once only when something happened: tick again
+    // straight away, without a timer (a hidden tab's timers are throttled to
+    // 1 s and, after 5 min, to once a minute; a pending fetch is not).
+    if (delay) window.setTimeout(() => void tick(), delay)
+    else void Promise.resolve().then(tick)
   }
   window.addEventListener('pagehide', () => { stopped = true })
   window.addEventListener('pageshow', () => { if (stopped) { stopped = false; void tick() } })

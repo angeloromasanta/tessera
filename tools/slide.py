@@ -107,6 +107,13 @@ REPO = config.REPO
 BRIDGE = REPO / "scripts" / "agent-bridge.py"
 STAMP = REPO / "scripts" / "stamp-agent-notes.mjs"
 LIVE_ROOTS = {"slides", "assets", "title", "theme", "layouts", "fonts", "requests"}
+# Live reads leave asset contents out (they are ~98% of a big deck: 13 MB of a
+# 13.5 MB document) for the commands below, which work on slides, notes and
+# requests. Each asset then holds a stub naming its key; a stub that reaches a
+# patch is swapped for the real content first (LiveDeck.apply).
+SLIM_COMMANDS = {"ls", "get", "text", "notes", "set", "new", "move", "rm", "pull", "push",
+                 "requests", "reply", "ask", "claim", "who"}
+STUB = "\u0000tessera-asset-not-read:"
 
 for _s in (sys.stdout, sys.stderr):
     with contextlib.suppress(AttributeError, ValueError):
@@ -310,8 +317,34 @@ def _rotate_bak(path: Path):
     deckio.backup(path)
 
 
+def _stub_keys(obj, out=None) -> set:
+    """Asset keys whose stub (see STUB) appears anywhere in obj."""
+    out = set() if out is None else out
+    if isinstance(obj, str):
+        if obj.startswith(STUB):
+            out.add(obj[len(STUB):])
+    elif isinstance(obj, dict):
+        for v in obj.values():
+            _stub_keys(v, out)
+    elif isinstance(obj, list):
+        for v in obj:
+            _stub_keys(v, out)
+    return out
+
+
+def _unstub(obj, real):
+    if isinstance(obj, str):
+        return real[obj[len(STUB):]] if obj.startswith(STUB) else obj
+    if isinstance(obj, dict):
+        return {k: _unstub(v, real) for k, v in obj.items()}
+    if isinstance(obj, list):
+        return [_unstub(v, real) for v in obj]
+    return obj
+
+
 class LiveDeck:
     live = True
+    slim = False  # main() turns it on for SLIM_COMMANDS
 
     def __init__(self, target: str):
         self.b = _bridge()
@@ -339,21 +372,59 @@ class LiveDeck:
         self.sid = self.session["sessionId"]
         self.refresh()
 
-    def refresh(self):
-        r = self.b.call("/request", {"sessionId": self.sid, "kind": "read"})
+    def refresh(self, full=False):
+        """Read the open editor's document. Slim (LiveDeck.slim, not `full`):
+        without asset contents; each asset holds a stub until it is needed.
+        An older shell ignores the option and sends everything."""
+        ask = {"sessionId": self.sid, "kind": "read"}
+        if self.slim and not full:
+            ask["request"] = {"options": {"assets": "keys"}}
+        r = self.b.call("/request", ask)
         if "doc" not in r:
             raise SystemExit(f"read failed: {r}")
         self.doc = r["doc"]
+        if r.get("assetSizes") is not None:
+            self.doc["assets"] = {k: STUB + k for k in r["assetSizes"]}
         self.current = r.get("currentSlideId")
         self.dirty = r.get("dirty")
+
+    def real_assets(self, keys) -> dict:
+        """The contents of these assets (fetched once, then kept in self.doc)."""
+        assets = self.doc.get("assets") or {}
+        missing = sorted(k for k in keys if isinstance(assets.get(k), str) and assets[k].startswith(STUB))
+        if missing:
+            r = self.b.call("/request", {"sessionId": self.sid, "kind": "read",
+                                         "request": {"options": {"assets": missing}}})
+            got = r.get("assets")
+            if got is None and "doc" in r:  # an older shell: the whole document
+                got = r["doc"].get("assets") or {}
+            if got is None:
+                raise SystemExit(f"read failed: {r}")
+            for k in missing:
+                if k not in got:
+                    raise Conflict(f"asset {k} is gone from the editor")
+                assets[k] = got[k]
+        return {k: assets[k] for k in keys if k in assets}
 
     def apply(self, patches, agent, structure=False):
         bad = [p for p in patches if p["path"][0] not in LIVE_ROOTS]
         if bad:
             raise SystemExit("the live editor only accepts slides/assets/title/theme/layouts/fonts/requests; "
                              f"refused: {', '.join(_fmt(p['path']) for p in bad)}")
+        stubs = _stub_keys(patches)
+        if stubs:
+            # A command copied or removed an asset it never read: send the real one.
+            patches = _unstub(patches, self.real_assets(stubs))
+            if _stub_keys(patches):
+                raise SystemExit("internal error: an unread asset is still in the patches")
         try:
-            _check_shell(self.path, self.doc, apply_patches(self.doc, patches))
+            new_doc = apply_patches(self.doc, patches)
+            # the shell check reads the pages an embed starts showing
+            shown = deckio.embed_assets(new_doc) - deckio.embed_assets(self.doc)
+            if shown:
+                real = self.real_assets(shown)
+                new_doc["assets"] = {**new_doc.get("assets", {}), **real}
+            _check_shell(self.path, self.doc, new_doc)
         except Conflict:
             pass  # stale local copy: the editor itself answers with the conflict
         req = {"id": uuid.uuid4().hex, "docId": self.doc.get("docId"), "agent": agent, "patches": patches}
@@ -379,7 +450,7 @@ class LiveDeck:
         live = [s for s in self.b.call("/sessions")["sessions"] if s["sessionId"] == self.sid]
         if live and live[0].get("canSave"):
             return
-        self.refresh()
+        self.refresh(full=True)
         if not self.path.exists():
             return
         with FileDeck._lock(self):
@@ -1912,6 +1983,7 @@ def main():
     pp("publish", poll_publish, "push an activity's phone page to the service now", slide=True)
 
     args = ap.parse_args()
+    LiveDeck.slim = args.cmd in SLIM_COMMANDS and not config.flag("TESSERA_FULL_READ")
     if args.cmd == "claim" and not args.agent and not args.release:
         raise SystemExit("claim needs --agent NAME")
     args.func(args)

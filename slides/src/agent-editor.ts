@@ -3,6 +3,10 @@ import type { TesseraDoc } from './model'
 import { applyPatches, clone, equal, type Patch } from './agent-patch'
 
 export type AgentRequest = { id: string; docId: string; agent: string; patches: Patch[] }
+/** What a read returns. `assets: 'keys'`: the document without asset contents
+ *  (`assetSizes` names each key and its length; assets are ~98% of a big deck).
+ *  `assets: [keys]`: only those assets' contents, no document. Default: all. */
+export type ReadOptions = { assets?: 'keys' | string[] }
 export type AgentResult = { status: 'applied' | 'conflict' | 'busy' | 'invalid' | 'readonly'; id: string; message?: string }
 const roots = new Set(['slides', 'assets', 'title', 'theme', 'layouts', 'fonts', 'requests'])
 const types = new Set(['text', 'shape', 'image', 'svg', 'chart', 'table', 'media', 'poll', 'embed'])
@@ -80,11 +84,25 @@ export class AgentEditor {
   lastActivity = ''
   constructor(private store: Store, private busy: () => boolean, private flush: () => void) {}
 
-  read() {
-    const doc = clone(this.store.doc)
+  read(options?: ReadOptions) {
+    const state = { dirty: this.store.dirty, currentSlideId: this.store.slide?.id }
     // An agent needs content, not the owner's relay credentials.
+    const { collab: _collab, assets, ...rest } = this.store.doc
+    const want = options?.assets
+    if (want === 'keys') {
+      const assetSizes = assets ? Object.fromEntries(Object.entries(assets).map(([k, v]) =>
+        [k, typeof v === 'string' ? v.length : JSON.stringify(v ?? null).length])) : null
+      return { doc: clone(rest) as TesseraDoc, assetSizes, ...state }
+    }
+    if (Array.isArray(want)) {
+      // Strings are immutable: nothing to clone.
+      const out: Record<string, unknown> = {}
+      for (const k of want) if (typeof k === 'string' && assets && Object.prototype.hasOwnProperty.call(assets, k)) out[k] = assets[k]
+      return { assets: out, ...state }
+    }
+    const doc = clone(this.store.doc)
     delete doc.collab
-    return { doc, dirty: this.store.dirty, currentSlideId: this.store.slide?.id }
+    return { doc, ...state }
   }
 
   apply(request: AgentRequest): AgentResult {

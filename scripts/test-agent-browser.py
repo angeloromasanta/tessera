@@ -57,7 +57,8 @@ with tempfile.TemporaryDirectory(dir=ROOT / "testing") as tmp:
         cdp.call("Page.navigate", url=deck.as_uri())
         sessions = []
         for _ in range(80):
-            sessions = bridge.call("/sessions")["sessions"]
+            # only this test's deck: another open deck may find this bridge too
+            sessions = [s for s in bridge.call("/sessions")["sessions"] if s["file"] == pair["file"]]
             if sessions:
                 break
             time.sleep(.2)
@@ -65,6 +66,16 @@ with tempfile.TemporaryDirectory(dir=ROOT / "testing") as tmp:
         sid = sessions[0]["sessionId"]
         snapshot = bridge.call("/request", {"sessionId": sid, "kind": "read"})
         assert snapshot["doc"]["docId"] == doc["docId"]
+        # Held ticks: once the tab holds a tick open, a command lands at once,
+        # not at the next 750 ms tick. Slim reads leave asset contents out.
+        time.sleep(.3)
+        took = []
+        for _ in range(5):
+            t0 = time.time()
+            slim = bridge.call("/request", {"sessionId": sid, "kind": "read", "request": {"options": {"assets": "keys"}}})
+            took.append(time.time() - t0)
+        assert "assets" not in slim["doc"] and slim["assetSizes"] == {}, slim.keys()
+        assert sorted(took)[2] < .25, f"reads took {took}: the tick is not held"
         request = {"id": "browser-edit", "docId": doc["docId"], "agent": "Integration test", "patches": [
             {"path": ["slides", {"id": "first"}, "elements", {"id": "title"}, "html"],
              "before": "Before agent edit", "value": "Live edit arrived"},
@@ -99,7 +110,7 @@ with tempfile.TemporaryDirectory(dir=ROOT / "testing") as tmp:
         # Re-created service state simulates a restart; the editor keeps receipts.
         server.bridge = bridge.Bridge()
         for _ in range(40):
-            if bridge.call("/sessions")["sessions"]:
+            if any(s["file"] == pair["file"] for s in bridge.call("/sessions")["sessions"]):
                 break
             time.sleep(.2)
         assert bridge.call("/request", payload)["status"] == "applied"
@@ -109,7 +120,7 @@ with tempfile.TemporaryDirectory(dir=ROOT / "testing") as tmp:
         cdp.eval("window.dispatchEvent(new Event('tessera-file-target-changed'))")
         assert cdp.eval("localStorage.getItem(" + json.dumps("tessera-agent:" + deck.as_uri()) + ")") is None
         assert not cdp.errors, cdp.errors
-        print("PASS file:// pairing, authenticated HTTP, redraw/insertion, retries, conflicts, undo/redo, active typing, reconnect, credential-free serialization, save-target disconnect")
+        print("PASS file:// pairing, authenticated HTTP, held ticks, slim reads, redraw/insertion, retries, conflicts, undo/redo, active typing, reconnect, credential-free serialization, save-target disconnect")
     finally:
         if cdp:
             cdp.ws.close()

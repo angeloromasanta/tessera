@@ -66,6 +66,9 @@ once**; never batch finished slides in `build/` for one compile at the end.
   `build/<deck>.html.live-source.json`. While it exists the compiler and
   `deck_build.py` refuse to run (`land.py` still lands into the open deck);
   never delete it.
+- **Slim reads.** On an open deck the everyday commands read it without its
+  asset contents (pictures, figure pages); a command that needs one fetches
+  it by key. `TESSERA_FULL_READ=1` reads everything.
 - **`busy`** (someone is mid-gesture) retries by itself. On **`conflict`**,
   `get` again and redo only the overlapping part.
 - **Figure and poll builders** write the file, so with the deck open use

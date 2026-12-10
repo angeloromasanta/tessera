@@ -35,7 +35,22 @@ use the ordinary store, rendering, recovery and tab-to-tab sync paths.
 5. A stale token (bridge state reset) is refused with 403; the editor drops it
    and claims again. `agent_live.py stop` stops the service without clearing
    tokens or source guards.
-6. The bridge runs for days, so a new `agent-bridge.py` is not live until the
+6. **Held ticks.** A tab sends `/tick` every 750 ms, and a command reaches it
+   inside a tick's reply. A shell built 2026-12-10 on, talking to a bridge
+   that answers `hold: true`, sends `hold: 3` instead: the bridge keeps the
+   tick open up to 3 s (never past `HOLD_MAX`, 4 s) and answers the moment a
+   command for that tab is queued, refreshing `seen` while it waits. The tab
+   ticks again at once. So a command lands in a few milliseconds instead of
+   up to 750 ms, and agents stop queueing behind the tick. A hidden tab stays
+   connected: its timers are throttled (1 s, then once a minute after 5 min),
+   a pending fetch is not. What a tick reports must not go stale while held:
+   a new, edited or stopped request (`pendingIds`) or the first save
+   (`canSave`) aborts the held tick and the next one reports it. A command
+   the bridge wrote into an aborted tick has no result, so the next tick
+   hands it out again; the editor deduplicates by id. A tick that carries a
+   result is never held. A held tick that comes back in under 100 ms with
+   nothing waits 250 ms (never spin).
+7. The bridge runs for days, so a new `agent-bridge.py` is not live until the
    running one is replaced: `start()` (every CLI call) asks `/sessions` for its
    `version` and, when it is older than `VERSION`, stops it and starts the new
    one. Open tabs reconnect within a second; an in-flight `/wait` or `/request`
@@ -69,6 +84,21 @@ python tools/agent_live.py result <sessionId> <requestId>
 ```
 
 `read` returns `{doc, dirty, currentSlideId}`. It omits any legacy `collab` field.
+
+**Slim reads** (shells built 2026-12-10 on). Assets are ~98% of a big deck
+(13 MB of a 13.5 MB document), and most commands never look at them. A read
+command may carry `request: {options: {assets: "keys"}}`: the document comes
+without `assets`, plus `assetSizes: {key: length}` (`null` when the deck has
+none). `options: {assets: ["k1", …]}` returns only `{assets: {k1: …}}`, no
+document. An older shell ignores the options and sends everything, so a
+client must accept both. `agent_live.py read --no-assets` asks for the slim
+form; `slide.py` asks for it on `ls`, `get`, `text`, `notes`, `set`, `new`,
+`move`, `rm`, `pull`, `push`, `requests`, `reply`, `ask`, `claim` and `who`
+(`TESSERA_FULL_READ=1` turns it off). There each asset holds a stub naming its
+key; a stub that would reach a patch is swapped for the real content first
+(fetched by key), and so are the pages an embed starts showing, for the
+old-shell check. On a 13.7 MB deck a read went from 13.2 MB to 0.5 MB and a
+`slide.py` command from about 0.5–1.9 s to 0.25–0.4 s.
 Use this live document's theme, layouts, stable IDs and content. Do not use a stale
 disk copy. Store working snapshots and patches under the deck's `build/` folder.
 
@@ -182,7 +212,8 @@ Both wake listeners through `pendingIds` (below).
 | where | field / route | meaning |
 |---|---|---|
 | editor → `/tick` body | `pending: <int>`, `pendingIds: [id…]` | `pending` counts requests with status `open`. `pendingIds` lists the open ones (ids from shells built 2026-10-22 on), and from 2026-11-05 also each edited request as `id@rev` (open or working) and each request stopped in the last 10 minutes as `id!stop`, so an edit or a stop wakes a listener once |
-| `/tick` response | `listening: <bool>`, `saveVersion: 2` | a listener is waiting for this file (a waiting request no longer says "no agent listening"); the bridge takes the raw `/save` below |
+| `/tick` response | `listening: <bool>`, `saveVersion: 2`, `hold: true` | a listener is waiting for this file (a waiting request no longer says "no agent listening"); the bridge takes the raw `/save` below; it holds ticks ("Held ticks") |
+| editor → `/tick` body | `hold: <seconds>` (shells built 2026-12-10 on, 3) | wait up to that long (capped at 4 s) for a command before answering |
 | CLI `POST /wait` | `{file?: "file:///…", timeout: <=25, listener?: name}` | blocks until a live session (of that file, or any) has an open request THIS listener (key: `listener`, else the file) was not told about yet; returns `{sessions, new: [ids]}` or `{sessions: [], timeout: true}`. Each id is reported once per listener, so re-arming while the agent is still on the last request does not fire again at once. A shell that sends only the count gets one report per rise of the count. Each call keeps the listener present for 30 s, so call it in a loop |
 
 The editor never counts the request field as a busy gesture: typing the next

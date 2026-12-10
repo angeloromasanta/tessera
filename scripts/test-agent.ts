@@ -27,6 +27,21 @@ function setup() {
   const request = (patches: any[]) => ({ id: `r${++count}`, docId: 'test', agent: 'Agent A', patches })
   return { store, agent, request, busy: (b: boolean) => { busy = b }, flushes: () => flushes }
 }
+test('slim read leaves asset contents out; a keyed read returns only those', () => {
+  const { store, agent } = setup()
+  store.commit(() => { store.doc.assets = { pic: 'data:image/png;base64,AAAA', page: '<html></html>' } })
+  const slim: any = agent.read({ assets: 'keys' })
+  assert.equal(slim.doc.assets, undefined)
+  assert.equal(slim.doc.collab, undefined)
+  assert.deepEqual(slim.assetSizes, { pic: 26, page: 13 })
+  assert.equal(slim.doc.slides.length, 2)
+  slim.doc.slides[0].notes = 'changed'  // a copy, not the live document
+  assert.equal(store.doc.slides[0].notes, '')
+  const some: any = agent.read({ assets: ['page', 'nope'] })
+  assert.deepEqual(some.assets, { page: '<html></html>' })
+  assert.equal(some.doc, undefined)
+  assert.equal(Object.keys(agent.read().doc.assets!).length, 2)  // default: everything
+})
 test('CAS transaction merges independent human edits and redacts credentials', () => {
   const { store, agent, request, flushes } = setup()
   store.commit(() => { store.doc.slides[1].notes = 'human' })

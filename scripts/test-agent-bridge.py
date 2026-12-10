@@ -201,6 +201,44 @@ class Tests(unittest.TestCase):
         self.assertEqual(replies[0], {"doc": {"big": "x"}})
         self.assertEqual(self.bridge.commands, {})
 
+    def test_held_tick_hands_over_a_command_at_once(self):
+        first = self.tick()
+        self.assertTrue(first["hold"])  # the editor learns it may hold
+        held = []
+        def hold():
+            t0 = time.time()
+            r = self.bridge.handle("/tick", {"sessionId": "one", "docId": "doc", "file": self.pair["file"],
+                                             "hold": 3}, self.pair["token"], "null")
+            held.append((r, time.time() - t0))
+        thread = threading.Thread(target=hold)
+        thread.start()
+        time.sleep(.3)
+        replies = []
+        asker = threading.Thread(target=lambda: replies.append(
+            self.admin("/request", {"sessionId": "one", "kind": "read", "request": {"options": {"assets": "keys"}}})))
+        asker.start()
+        thread.join(2)
+        self.assertFalse(thread.is_alive())
+        r, took = held[0]
+        self.assertEqual(r["command"]["kind"], "read")
+        self.assertEqual(r["command"]["request"], {"options": {"assets": "keys"}})  # options pass through
+        self.assertLess(took, 1.5)  # woken by the request, not at the end of the hold
+        self.tick(reply={"commandId": r["command"]["id"], "result": {"doc": {}, "assetSizes": {}}})
+        asker.join(2)
+        self.assertEqual(replies[0], {"doc": {}, "assetSizes": {}})
+
+    def test_held_tick_without_command_keeps_the_session_live(self):
+        self.tick()
+        self.bridge.sessions["one"]["seen"] -= 5   # as if the tick began 5 s ago
+        t0 = time.time()
+        r = self.bridge.handle("/tick", {"sessionId": "one", "docId": "doc", "file": self.pair["file"], "hold": 1},
+                               self.pair["token"], "null")
+        self.assertGreaterEqual(time.time() - t0, .9)
+        self.assertNotIn("command", r)
+        self.assertLess(time.time() - self.bridge.sessions["one"]["seen"], .6)
+        # never held longer than HOLD_MAX, whatever the tab asks
+        self.assertLessEqual(b.HOLD_MAX, 5)
+
     def test_claim_requires_matching_docid_and_is_uniform_on_failure(self):
         unpaired = Path(self.temp.name) / "fresh.html"
         unpaired.write_text(self.deck({"format": "tessera/slides", "docId": "secret-uuid-123", "slides": []}),

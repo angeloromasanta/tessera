@@ -1343,3 +1343,18 @@ on/off or a new link does. The laptops open a published audience copy
 with `#audience` also works. Polls are drawn without answers on laptops;
 figures that read the service still do, which is the remaining cost.
 
+## 2026-12-10 — live agent edits: held ticks and slim reads
+
+Measured cost of a live `slide.py` command on a 13.7 MB deck: every command
+read the whole document (13.2 MB, of which 13 MB assets) through the editor,
+the bridge and the CLI, and every command waited for the tab's next 750 ms
+tick. Now the tab holds its tick open (long poll, ≤ 4 s, `seen` refreshed) and
+the bridge answers when a command is queued; reads may leave asset contents
+out (`assets: "keys"`) and fetch single assets by key. Rejected: a WebSocket
+(a second transport for `file://` pages and the bridge, for a gain the held
+tick already gives); a revision counter with deltas since the last read (the
+slim read is 0.5 MB, so the next win is small next to its cache invalidation
+cost); a lazy-loading assets dict in Python (json and dict copies bypass
+`__getitem__`, so it would leak or miss silently). Stubs instead: a stub is a
+plain string naming its key, swapped for the real content before any patch
+leaves the CLI, and a stub still present aborts the command.
