@@ -124,7 +124,10 @@ const SLIDES_TOOLING = `<!--
     { id, text, author, at, status: "open"|"working"|"done"|"stopped",
       elementId?, elementIds?, replies?: [{ id, author, text, at }],
       resolved?, rev?, editedAt?, stoppedAt? }.
-    elementId(s) name what was selected when it was typed. "rev" counts the
+    elementId(s), on older requests, name what was selected. Elements with
+    "annotation": true are the person's note boxes ("chart here"), never
+    shown when presenting: build what each says where its box is, then
+    delete the box. "rev" counts the
     person's edits of the text after sending: one edited while you work on it
     means adjust to the new text. "stopped" means the person stopped it:
     stop at once, land nothing more for it, do not resume it.

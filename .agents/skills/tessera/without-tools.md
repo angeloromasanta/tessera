@@ -207,9 +207,13 @@ The person comments beside a slide in the editor's review list; the comments
 are saved in the file:
 
 - `slide["comments"]`: threads; the ones with `"request": true` and
-  `"status"` `"open"` are your to-do list (`elementId`/`elementIds` say what
-  was selected; an empty slide's request says what the slide should be);
-- `doc["requests"]`: the same threads about the whole deck.
+  `"status"` `"open"` are your to-do list (`elementId`/`elementIds`, on older
+  requests, say what was selected; an empty slide's request says what the
+  slide should be);
+- `doc["requests"]`: the same threads about the whole deck;
+- elements with `"annotation": true`: the person's note boxes on a slide
+  ("chart here"), never shown when presenting. Build what each says where its
+  box is, then remove the box from `slide["elements"]`.
 
 ```python
 for sid, c in open_requests(doc):          # sid None = about the whole deck

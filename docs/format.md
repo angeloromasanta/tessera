@@ -74,7 +74,7 @@ the string `</script>` can never appear and terminate the block.
 | `fonts?` | `Array<{ family, asset, weight?, style?, unicodeRange? }>` | no | Embedded `@font-face`s injected at boot; `asset` is a key into `assets` (a woff2 data URI). `weight` is written into the rule verbatim, so a RANGE (`"200 800"`) makes one variable-font file serve every weight. `unicodeRange` splits a family across subset files (`latin`, `latin-ext`, …) the way a webfont service does — tens of KB instead of hundreds; a glyph outside every declared range falls back to the next font in the stack. |
 | `layouts?` | `Slide[]` | no | Slide-shaped templates (see [Layouts](#layouts)). Absent = the built-in starter layouts are offered. |
 | `collab?` | `Collab` | no | **Legacy.** Relay credentials written by shells before 2026-10-22 (see [Legacy collaboration fields](#legacy-collaboration-fields)). |
-| `poll?` | `{ session?, service? }` | no | `session`: **one join code for the whole deck**, minted with an `s` prefix. Present mode publishes the question on screen to it and the audience's page follows. Absent = every poll prints its own `code` (pre-v1.0.12 behaviour). `service`: the poll-service base URL this deck (and every deck forked from it) talks to — the deployment travels in the file rather than being compiled into the app. |
+| `poll?` | `{ session?, service?, follow?, audienceUrl?, audienceCopy? }` | no | `session`: **one join code for the whole deck**, minted with an `s` prefix. Present mode publishes the question on screen to it and the audience's page follows. Absent = every poll prints its own `code` (pre-v1.0.12 behaviour). `service`: the poll-service base URL this deck (and every deck forked from it) talks to — the deployment travels in the file rather than being compiled into the app. `follow`: laptops follow the slides (Present ▾; present mode POSTs each slide to `/api/follow`). `audienceUrl`: the published audience copy, offered by the join page. `audienceCopy`: this file is that copy and opens as the follow view (`#audience` on any hosted deck does the same). See `guide/publishing.md`, "audience". |
 | `template?` | `boolean` | no | Template file: every open mints a fresh `docId`, drops `collab` and re-mints poll codes (see [File modes](#file-modes)). Set in the JSON; the editor has no switch for it. |
 | `readonly?` | `boolean` | no | Player file: boots straight into the presentation, no editor. |
 
@@ -138,6 +138,7 @@ Every element carries the common `ElementBase` fields, plus type-specific ones.
 | `groupId?` | `string` | *Editor* grouping (select/move as one). Distinct from `group`. |
 | `showOnHover?` | `string` | In-slide hover reveal: visible only while an element whose `group` equals this value is hovered (with `slide.hover.type='reveal'`). |
 | `role?` | `string` | Layout role (`title`/`subtitle`/`body`/`kicker` by convention) — drives cross-layout content moves. Free-form. |
+| `annotation?` | `boolean` | The author's note to the builder ("chart here"): drawn in the editor as a dashed yellow box (N adds one), never rendered when presenting, printing or in any exported/published copy. Its frame says where the described thing goes; an agent builds it and deletes the box. |
 
 The element `type` discriminant is one of: `text`, `shape`, `image`, `svg`,
 `chart`, `table`, `media`, `poll`, `embed`.

@@ -136,6 +136,39 @@ try {
   assert.equal((await (await post('/api/session', { s: 'grp-' + run, claim: true }, true)).json()).existed, false)
   assert.equal((await post('/api/session', { s: C, claim: true }, true)).status, 409)
 
+  // --- laptops follow the slides: the slide rides in the pushed message ---
+  const lap = socket('s=' + S + '&ch=follow')
+  await lap.opened
+  assert.equal((await post('/api/follow', { s: S, on: true, slide: 's3' })).status, 401)
+  room.msgs.length = 0
+  r = await post('/api/follow', { s: S, on: true, slide: 's3', furthest: 's4', url: 'https://example.test/deck.html' }, true)
+  assert.equal(r.status, 200)
+  assert.ok(await lap.waitFor((m) => m.includes('"t":"follow"') && m.includes('"slide":"s3"')), 'laptop hears the slide')
+  assert.ok(await room.waitFor((m) => m.includes('changed')), 'turning following on wakes the join page once')
+  d = await (await get(`/api/session?s=${S}`)).json()
+  assert.deepEqual(d.follow, { on: true, url: 'https://example.test/deck.html' })
+  room.msgs.length = 0
+  lap.msgs.length = 0
+  await post('/api/follow', { s: S, on: true, slide: 's4', furthest: 's4', url: 'https://example.test/deck.html' }, true)
+  assert.ok(await lap.waitFor((m) => m.includes('"slide":"s4"')), 'next slide pushed')
+  assert.equal(await room.waitFor((m) => m.includes('changed'), 800), false, 'a slide change does not wake the phones')
+  assert.equal(lap.msgs.some((m) => m.includes('changed')), false, 'the follow channel hears no change signals')
+  // a laptop that connects late is told where the show is, with no GET
+  const late = socket('s=' + S + '&ch=follow')
+  await late.opened
+  assert.ok(await late.waitFor((m) => m.includes('"slide":"s4"')), 'late laptop told the slide on connect')
+  // bad ids and urls are dropped, not stored
+  r = await post('/api/follow', { s: S, on: true, slide: '<x>', url: 'javascript:alert(1)' }, true)
+  d = await r.json()
+  assert.equal(d.follow.slide, undefined); assert.equal(d.follow.url, undefined)
+  assert.equal((await (await get(`/api/follow?s=${S}`)).json()).follow.on, true)
+  lap.ws.close(); late.ws.close()
+  // a join code nobody has asked a question on yet still offers the slides
+  const S2 = ('s' + run + 'f').slice(0, 8)
+  await post('/api/follow', { s: S2, on: true, url: 'https://example.test/x.html' }, true)
+  d = await (await get(`/api/session?s=${S2}`)).json()
+  assert.equal(d.exists, true); assert.equal(d.active, null); assert.equal(d.follow.url, 'https://example.test/x.html')
+
   // --- QR and the join page ---
   r = await get(`/api/qr?c=${S}&fg=1a4c9c`)
   assert.equal(r.status, 200); assert.match(r.headers.get('content-type'), /svg/)

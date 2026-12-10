@@ -33,12 +33,16 @@ import remix from './api/remix.js'
 import session from './api/session.js'
 import game from './api/game.js'
 import ai from './api/ai.js'
+import follow from './api/follow.js'
 import { MAX_GAME_PLAYERS, MAX_GAME_MOVES, MAX_GAME_MOVES_PER_READ } from './api/_lib.js'
 
-export const ROUTES = { poll, answer, upload, blob, summarize, cluster, draw, help, remix, session, game, ai }
+export const ROUTES = { poll, answer, upload, blob, summarize, cluster, draw, help, remix, session, game, ai, follow }
 
-/** Socket tags (hibernation API): the channel a page listens on. */
+/** Socket tags (hibernation API): the channel a page listens on. `follow`
+ *  (a laptop following the slides) hears only the slide on screen, sent in the
+ *  message itself (followSet), never the coalesced "changed" signals. */
 const CHANNELS = ['all', 'state']
+const SOCKET_TAGS = [...CHANNELS, 'follow']
 
 /** Broadcasts are coalesced: a burst of answers is one signal per window. */
 const SIGNAL_EVERY_MS = 400
@@ -128,9 +132,15 @@ export class Space extends DurableObject {
       return new Response('{"error":"too many live connections"}', { status: 429, headers: { 'content-type': 'application/json' } })
     }
     const [client, server] = Object.values(new WebSocketPair())
-    const ch = new URL(request.url).searchParams.get('ch') === 'state' ? 'state' : 'all'
+    const asked = new URL(request.url).searchParams.get('ch')
+    const ch = SOCKET_TAGS.includes(asked) ? asked : 'all'
     this.ctx.acceptWebSocket(server, [ch])
     server.send('{"t":"hello"}')
+    // a laptop that (re)connects is told where the show is at once: no GET
+    if (ch === 'follow') {
+      const f = this.followGet()
+      if (f) server.send(JSON.stringify({ t: 'follow', ...f }))
+    }
     return new Response(null, { status: 101, webSocket: client })
   }
 
@@ -346,10 +356,14 @@ export class Space extends DurableObject {
 
   sessionGet() {
     const p = this.pollGet()
-    if (!p || p.activeJson === undefined) return null
+    // what the join page needs to offer the slides on a laptop: never the slide
+    const f = this.followGet()
+    const follow = f?.on && f.url ? { on: true, url: f.url } : null
+    // a join code whose laptops follow is a session before any question is asked
+    if (!p || (p.activeJson === undefined && !f)) return null
     let active = null
     if (p.activeJson) { try { active = JSON.parse(p.activeJson) } catch { active = null } }
-    return { active, at: p.at ?? '' }
+    return { active, at: p.at ?? '', follow }
   }
 
   sessionSet(active) {
@@ -359,6 +373,28 @@ export class Space extends DurableObject {
     this.touch()
     this.changed()
     return { active: active ?? null, at }
+  }
+
+  // --- laptops following the slides (src/api/follow.js) ----------------------------
+
+  followGet() {
+    const r = this.sql.exec(`SELECT v FROM kv WHERE k = 'followJson'`).toArray()[0]
+    if (!r) return null
+    try { return JSON.parse(JSON.parse(r.v)) } catch { return null }
+  }
+
+  /** Store the slide on screen and push it to every following laptop. Only a
+   *  change of `on` or `url` wakes the join pages (the default channel), so the
+   *  phones are not re-read at every slide. */
+  followSet(next) {
+    const prev = this.followGet()
+    const f = { ...next, at: new Date().toISOString() }
+    this.sql.exec(`INSERT OR REPLACE INTO kv (k, v) VALUES ('followJson', ?)`, JSON.stringify(JSON.stringify(f)))
+    this.touch()
+    const msg = JSON.stringify({ t: 'follow', ...f })
+    for (const ws of this.ctx.getWebSockets('follow')) { try { ws.send(msg) } catch {} }
+    if (!prev || prev.on !== f.on || (prev.url ?? '') !== (f.url ?? '')) this.changed()
+    return f
   }
 
   // --- the game layer (docs/game.md) ---------------------------------------------

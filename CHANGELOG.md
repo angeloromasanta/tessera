@@ -2,6 +2,20 @@
 
 ## Unreleased
 
+- **Annotation boxes.** N (or Annotate above the slide) puts a dashed yellow
+  note box on the slide: sketch where a chart, a timeline or a picture should
+  go and ask the agent to build it. Boxes are `annotation: true` text elements:
+  never shown when presenting, printing or in any exported copy; `slide.py
+  requests` lists them with their position under the slide's request. A
+  comment is no longer aimed at the selected element.
+
+- **Laptops follow the slides.** Present ▾ → Let laptops follow the slides:
+  the room opens the audience copy (`publish.py audience`, offered on the join
+  page) and their laptops go where the presenter goes; they can look back,
+  never ahead. One WebSocket per laptop and one request per slide change
+  (`/api/follow`, a `follow` live channel). Needs the worker deployed with this
+  release.
+
 - **A link can go back.** `link: "@back"` returns to the slide the show was on
   before this one, so one slide (a live site, a glossary) can be reached from
   anywhere and left again. Flipping between a slide and its states keeps the

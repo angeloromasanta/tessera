@@ -17,7 +17,7 @@ import { PhoneView, watchPhone } from './phone'
 import { exportFrozenCopy } from './export-frozen'
 import { openJoinCodePop } from './joincode'
 import { startPresentation } from '../present'
-import { clearAllResponses, ensureLecturerKey, exportPollsXlsx, pollsOf } from '../poll'
+import { audienceLink, clearAllResponses, ensureLecturerKey, exportPollsXlsx, pollsOf, publishFollow } from '../poll'
 import { adoptStoredHandle, canWriteInPlace, hasFileHandle, isEncryptionActive, saveFile, serializeJsonParts, writeUpdatedFile } from '../save'
 import { addVersion, clearRecovery, docContentKey, getRecovery, listVersions, pruneOld, putRecovery } from '../autosave'
 import type { BridgeSave } from '../agent-bridge'
@@ -190,8 +190,10 @@ export class Editor {
     const next = btn('›', '', () => this.store.goToLinear(1), t('Next slide'))
     prev.classList.add('ed-slidenav-btn')
     next.classList.add('ed-slidenav-btn')
+    const annotate = btn(ICONS.note, t('Annotate'), () => this.addAnnotation(), t('Add an annotation box: a note for the agent (what goes here) that never shows when presenting (N)'))
+    annotate.classList.add('ed-annotate-btn')
     const navBtns = div('ed-slidenav-btns')
-    navBtns.append(prev, next)
+    navBtns.append(annotate, prev, next)
     nav.append(this.navLabel, navBtns)
     const canvasWrap = div('ed-canvas-wrap')
     const center = div('ed-center')
@@ -307,6 +309,10 @@ export class Editor {
       sep('ed-join-only')
       item(ICONS.key, t('Join code'), t('Join code — the code the audience types to answer this deck’s polls'),
         () => openJoinCodePop(this.store, group, (m) => this.toast(m)), 'ed-join-only ed-join-item')
+      sep()
+      item(ICONS.laptop, t('Let laptops follow the slides'),
+        t('The room opens the slides on their laptops and follows you: they can look back, never ahead. One request per slide change on the poll service, however many laptops follow.'),
+        () => void this.toggleFollow(), 'ed-follow-item')
     })
     const paintJoin = () => {
       const code = this.store.doc.poll?.session
@@ -314,11 +320,40 @@ export class Editor {
       group.classList.toggle('has-join', hasPolls || !!code)
       const label = wrap.querySelector('.ed-join-item span')
       if (label) label.textContent = code ? t('Join code: {code}', { code }) : t('Join code')
+      const follow = wrap.querySelector('.ed-follow-item span')
+      if (follow) follow.textContent = this.store.doc.poll?.follow ? t('Laptops follow the slides ✓') : t('Let laptops follow the slides')
     }
     paintJoin()
     this.store.on('doc', paintJoin)
     group.append(main, wrap)
     return group
+  }
+
+  /** Present ▾ → laptops follow the slides (doc.poll.follow, saved with the
+   *  deck). Turning it on gives the deck a join code if it has none and tells
+   *  the service at once, so the join page offers the audience link. */
+  private async toggleFollow() {
+    const next = !this.store.doc.poll?.follow
+    this.store.commit(() => {
+      const p = (this.store.doc.poll ??= {})
+      if (!p.session) p.session = pollSessionCode()
+      if (next) p.follow = true
+      else delete p.follow
+    })
+    const link = audienceLink(this.store.doc)
+    try {
+      await publishFollow(this.store.doc, { on: next }, { force: true })
+    } catch (e) {
+      this.toast(t('Could not reach the poll service: {error}', { error: String((e as Error)?.message ?? e) }))
+      return
+    }
+    if (!next) { this.toast(t('Laptops no longer follow the slides')); return }
+    if (!link) {
+      this.toast(t('Laptops follow once the deck has an audience link: publish an audience copy (publish.py audience), or present from the hosted deck'))
+      return
+    }
+    void navigator.clipboard?.writeText?.(link).catch(() => {})
+    this.toast(t('Laptops can follow: the join page ({code}) offers the slides. Link copied: {url}', { code: this.store.doc.poll!.session!, url: link }))
   }
 
   /** [☁ Saved ▾]: the save state is the button (a click or ⌘S saves); the ▾
@@ -1073,6 +1108,23 @@ export class Editor {
     }, 150)
   }
 
+  /** N / the Annotate button: a sticky box on the slide for the author's note
+   *  to whoever builds it next ("chart here"). Drawn only in the editor
+   *  (`annotation`, render.ts), so the show and every export leave it out. */
+  addAnnotation() {
+    const slide = this.store.slide
+    if (!slide) return
+    const { width, height } = this.store.doc.size
+    const n = slide.elements.filter((e) => e.annotation).length % 6
+    const w = Math.round(width * 0.3), h = Math.round(height * 0.2)
+    const el = defaultText({
+      html: '', annotation: true, placeholder: t('Note: what should go here?'),
+      color: '#4A3B00', fontSize: 26, align: 'left', valign: 'top', lineHeight: 1.3,
+      x: Math.round((width - w) / 2) + n * 36, y: Math.round((height - h) / 2) + n * 36, w, h,
+    })
+    this.canvas.insert(el, true)
+  }
+
   /** "Slide 3 of 5" above the slide. */
   private paintNav() {
     if (!this.navLabel) return
@@ -1760,6 +1812,11 @@ export class Editor {
             el.y += dy
           }
         })
+        return
+      }
+      if ((ev.key === 'n' || ev.key === 'N') && !mod && !ev.altKey) {
+        ev.preventDefault()
+        this.addAnnotation()
         return
       }
       if (ev.key === '[') {

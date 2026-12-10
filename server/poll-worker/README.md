@@ -48,6 +48,17 @@ every write, coalesced to one per 400 ms per channel. A socket opened with
 (`{"t":"changed","ch":"state"}`), not joins, moves or answers. The channel is
 the socket's hibernation tag.
 
+**Laptops following the slides** (`src/api/follow.js`). The presenting deck
+POSTs `/api/follow {s, on, slide, furthest, url}` (lecturer key) at each slide
+change; the `s:CODE` object stores it in `kv.followJson` and pushes
+`{"t":"follow", on, slide, furthest, url, at}` to every `/api/live?s=CODE&ch=follow`
+socket, and to a follow socket when it connects. A laptop therefore costs one
+request (its socket) for the whole talk and never re-reads. Only a change of
+`on` or `url` wakes the default channel, so the join page re-reads
+`/api/session`, whose `follow: {on, url}` makes it show "Follow the slides on
+this device"; slide changes never wake the phones. `GET /api/follow?s=CODE`
+returns the stored state.
+
 **The live link** (`live.js`) wraps `fetch` in figures, the deck window, the
 join page and activity pages: a GET to `/api/poll`, `/api/session` or
 `/api/remix` opens one WebSocket to that code and is then answered from the last

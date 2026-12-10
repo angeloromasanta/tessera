@@ -11,7 +11,7 @@ import { chartSnapshotSvg, mountChart } from './charts'
 import type { TesseraDoc, GradientFill, PollElement, ShapeElement, Slide, SlideElement } from './model'
 import { BACK_LINK, morphKey, precedingPoll, quizStats, ratingScale, ratingStats, tallyChoices } from './model'
 import { applyElementFrame, gradientLineCoords, renderPollAsk, renderPollBars, renderPollBody, renderSlide, sameLook, summaryHtml } from './render'
-import { activityPageWithTexts, askForLecturerKey, claimSession, ensureLecturerKey, fetchPoll, publishActive, publishActivityHtml, setOnLecturerKey, summarizePoll, type PollAnswer } from './poll'
+import { activityPageWithTexts, askForLecturerKey, claimSession, ensureLecturerKey, fetchPoll, publishActive, publishActivityHtml, publishFollow, setOnLecturerKey, summarizePoll, type PollAnswer } from './poll'
 import { paintSpeaker, setSpeakerWindow, speakerIdleBody, speakerWindow } from './screens'
 import { t } from './i18n'
 import { frameMsg, msgKind } from './legacy'
@@ -21,7 +21,21 @@ const MORPH_EASE = 'power2.inOut'
 
 export interface PresentSession {
   exit(): void
+  /** Move the show to the slide with this id (the audience view follows the
+   *  presenter with it); nothing when the id is not in the show. */
+  goToId(id: string): void
 }
+
+/** A show on an audience laptop (follow.ts): it never steers the room's phones
+ *  or laptops, never asks for the lecturer key and draws polls without reading
+ *  their answers (each laptop reading them would multiply the service's
+ *  requests by the room). Module-level because the poll mount is. */
+let audienceShow = false
+
+/** The furthest slide each join code's show has reached in this tab, so a
+ *  presenter who leaves and restarts the show does not lock the laptops back
+ *  to slide 1. */
+const furthestBySession = new Map<string, number>()
 
 export function startPresentation(
   doc: TesseraDoc,
@@ -39,8 +53,13 @@ export function startPresentation(
      *  for every change, and the show repaints the slides that changed in
      *  place, adds, removes and reorders the rest, and stays on its slide. */
     live?: { doc: () => TesseraDoc; on: (fn: () => void) => () => void }
+    /** an audience laptop's show (see audienceShow) */
+    audience?: boolean
+    /** told the id of every slide the show arrives on */
+    onSlide?: (id: string) => void
   } = {},
 ): PresentSession {
+  audienceShow = !!opts.audience
   const overlay = document.createElement('div')
   overlay.className = 'tessera-present-overlay'
   overlay.style.setProperty('--tessera-accent', doc.theme.accent)
@@ -234,6 +253,24 @@ export function startPresentation(
   // be opened (from the editor) before that, so gate any deck.getIndices() read
   // and re-populate once the deck is ready.
   let deckReady = false
+
+  // ——— laptops following the slides (doc.poll.follow) ———
+  // One POST per slide the show settles on (bursts of clicks coalesce); the
+  // service pushes it down every following laptop's socket.
+  let followTimer = 0
+  const arrived = (idx: number) => {
+    const id = doc.slides[idx]?.id
+    if (id) opts.onSlide?.(id)
+    if (audienceShow || !doc.poll?.follow || !doc.poll.session || !id) return
+    const session = doc.poll.session
+    const anchor = anchorOf(idx)
+    const far = Math.max(furthestBySession.get(session) ?? -1, anchor)
+    furthestBySession.set(session, far)
+    clearTimeout(followTimer)
+    followTimer = window.setTimeout(() => {
+      void publishFollow(doc, { on: true, slide: id, furthest: doc.slides[far]?.id ?? id }, { service: deckPollService(doc) })
+    }, 250)
+  }
   // true when we adopted a speaker window the EDITOR opened — we drive it but
   // must not close it on exit (it lives beyond this present session).
   let speakerAdopted = false
@@ -580,7 +617,8 @@ export function startPresentation(
     slideEntered(null) // the figures on screen hear `on: false` before they go
     // The talk is over: close the audience's question so nobody keeps typing
     // into a room that has stopped listening.
-    void publishActive(doc, null, { service: deckPollService(doc) })
+    if (!audienceShow) void publishActive(doc, null, { service: deckPollService(doc) })
+    clearTimeout(followTimer)
     if (document.fullscreenElement) document.exitFullscreen().catch(() => {})
     const last = deck.getIndices().h
     try {
@@ -713,7 +751,8 @@ export function startPresentation(
       exit()
       return
     }
-    if (ev.key === 's' || ev.key === 'S') {
+    // a laptop following the show has no speaker view (and no notes to show)
+    if ((ev.key === 's' || ev.key === 'S') && !audienceShow) {
       ev.preventDefault()
       ev.stopPropagation()
       openSpeaker()
@@ -726,7 +765,7 @@ export function startPresentation(
       return
     }
     // K: enter the lecturer key on the slide, without leaving the show
-    if ((ev.key === 'k' || ev.key === 'K') && !ev.ctrlKey && !ev.metaKey && deckUsesPolls(doc)) {
+    if ((ev.key === 'k' || ev.key === 'K') && !ev.ctrlKey && !ev.metaKey && deckUsesPolls(doc) && !audienceShow) {
       ev.preventDefault()
       ev.stopPropagation()
       releaseEmbedFocus()
@@ -831,6 +870,7 @@ export function startPresentation(
     // own box, so measuring mid-morph is safe.
     cacheSlideSymbols(doc, to, toIdx)
     updateSpeaker()
+    arrived(toIdx)
   }) as any)
 
   // Clicking an element with a link jumps to its target slide.
@@ -967,7 +1007,7 @@ export function startPresentation(
   setOnLecturerKey(() => {
     shownDeckSig = ''
     refresh()
-    if (deckUsesPolls(doc) && doc.poll?.session) void claimSession(doc.poll.session, { el: { service: deckPollService(doc) } })
+    if (deckUsesPolls(doc) && doc.poll?.session && !audienceShow) void claimSession(doc.poll.session, { el: { service: deckPollService(doc) } })
   })
   const stopLive = opts.live?.on(() => {
     clearTimeout(liveTimer)
@@ -1013,13 +1053,21 @@ export function startPresentation(
     // the presentation is already running, an unreachable service answers
     // "don't know" (ensureLecturerKey returns true), and a presenter who
     // dismisses the dialog gets the old behaviour rather than a blocked deck.
-    if (deckUsesPolls(doc)) void ensureLecturerKey(deckPollService(doc))
+    if (audienceShow) { arrived(deck.getIndices().h); return }
+    if (deckUsesPolls(doc) || doc.poll?.follow) void ensureLecturerKey(deckPollService(doc))
     // A named join code is a session only once the service knows it: make
     // sure it does before the first phone arrives. Silent, like the publish.
-    if (deckUsesPolls(doc) && doc.poll?.session) void claimSession(doc.poll.session, { el: { service: deckPollService(doc) } })
+    if ((deckUsesPolls(doc) || doc.poll?.follow) && doc.poll?.session) void claimSession(doc.poll.session, { el: { service: deckPollService(doc) } })
+    arrived(deck.getIndices().h)
   })
 
-  return { exit }
+  const goToId = (id: string) => {
+    const i = doc.slides.findIndex((s) => s.id === id)
+    if (i < 0 || !deckReady || exited) return
+    releaseEmbedFocus()
+    if (deck.getIndices().h !== i) deck.slide(i, 0)
+  }
+  return { exit, goToId }
 }
 
 // --- media playback -----------------------------------------------------------
@@ -1110,6 +1158,8 @@ function mountLivePolls(
   section: HTMLElement,
   onSummary?: (elId: string, summary: string) => void,
 ) {
+  // an audience laptop draws the question (its join prompt) and reads nothing
+  if (audienceShow) return
   const handles: Array<() => void> = []
   for (const el of slide?.elements ?? []) {
     if (el.type !== 'poll') continue

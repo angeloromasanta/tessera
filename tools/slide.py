@@ -621,11 +621,13 @@ def cmd_ls(args):
         tag = f"{n:>3}" if not state and not s.get("hidden") else ("  ↳" if state else "  h")
         first = next((plain(e.get("html", "")) for e in s["elements"]
                       if e["type"] == "text" and plain(e.get("html", ""))
-                      and e["id"] not in ("footer", "pageno")), "")
+                      and e["id"] not in ("footer", "pageno") and not e.get("annotation")), "")
         kinds = sorted({e["type"] for e in s["elements"]} - {"text", "image", "shape"})
         own = f" [{claims[s['id']]}]" if s["id"] in claims else ""
+        notes = len(annotations(s))
+        mark = f" ✎{notes}" if notes else ""
         print(f"{tag} {s['id']:<24} {(s.get('name') or '')[:28]:<28} "
-              f"{len(s['elements']):>2}el {'+'.join(kinds):<10} {first[:60]}{own}")
+              f"{len(s['elements']):>2}el {'+'.join(kinds):<10} {first[:60]}{own}{mark}")
 
 
 def slim(obj):
@@ -739,10 +741,27 @@ def _recent_stop(c, minutes=10):
     return c.get("status") == "stopped" and time.time() - t < minutes * 60
 
 
+def annotations(slide) -> list:
+    """The author's annotation boxes on a slide (elements with "annotation":
+    true): notes to the builder, never shown when presenting."""
+    return [e for e in slide.get("elements", []) if e.get("annotation")]
+
+
+def _print_annotations(i, s, indent="    "):
+    notes = annotations(s)
+    if not notes:
+        return
+    print(f"{indent}annotations on slide {i + 1} (the author's notes: build what each says where its box is, "
+          "then delete the box with slide.py rm):")
+    for e in notes:
+        print(f"{indent}  {e['id']} @{e['x']},{e['y']} {e['w']}x{e['h']}: {plain(e.get('html', '')) or '(empty)'}")
+
+
 def _print_requests(doc, everything=False):
     rows = _requests(doc, everything)
     if not rows:
         print("no open requests" if not everything else "no requests")
+    shown = set()
     for i, s, c, status in rows:
         els = c.get("elementIds") or ([c["elementId"]] if c.get("elementId") else [])
         where = "[deck] whole deck" if s is None else f"[{i + 1}] {s['id']}"
@@ -757,6 +776,16 @@ def _print_requests(doc, everything=False):
               + f"\n    {c.get('author', '?')}: {c['text']}")
         for r in c.get("replies") or []:
             print(f"    > {r.get('author', '?')}: {r.get('text', '')}")
+        if s is not None and s["id"] not in shown and status not in ("done", "stopped"):
+            shown.add(s["id"])
+            _print_annotations(i, s)
+    # annotations nobody has asked about yet are still the author's to-do notes
+    rest = [(i, s) for i, s in enumerate(doc["slides"]) if s["id"] not in shown and annotations(s)]
+    if rest:
+        print("annotation boxes on slides without an open request (the author's notes; act on them only when asked):")
+        for i, s in rest:
+            print(f"  [{i + 1}] {s['id']}")
+            _print_annotations(i, s)
     return rows
 
 

@@ -3,6 +3,7 @@
 
     publish.py students DECK.html   a frozen player copy for students, on Cloudflare
     publish.py teach    DECK.html   the full deck (editor, live polls) to present from, on Cloudflare
+    publish.py audience DECK.html   a copy the room opens on their laptops to follow the slides, on Cloudflare
     publish.py live     DECK.html   the deck on a link: follows every edit, saves edits made there (tools/live/serve.py)
     publish.py status   DECK.html   what is published for this deck, and where
 
@@ -14,6 +15,13 @@ students  Player-only (readonly), its own docId, no collab / agentNotes / poll
           copy asks nothing and reaches for no service. Built on the engine's
           current player shell, with the slide-list pane.
 teach     The deck file as it is, after `slide.py doctor` and a size check.
+audience  Player copy that FOLLOWS the presenter (present with "Let laptops follow
+          the slides" on, in the editor's Present menu): its own docId, no
+          speaker notes / comments / requests / annotations / agentNotes,
+          hidden slides dropped (states kept), polls left live but drawn
+          without their answers; it keeps the join code and service, and its
+          link is written into the deck (doc.poll.audienceUrl), so the join
+          page offers it. One WebSocket per laptop; nothing polls.
 live      Adds the deck to tools/live/decks.json; tools/live/serve.py (run it, or
           mount it in an app) serves it at <TESSERA_LIVE_URL>/deck/<slug> and
           patches changed slides in place; `--stop` removes it.
@@ -286,7 +294,8 @@ def build_students(deck: Path, cfg: dict, args) -> tuple[Path, dict]:
     doc["slides"] = [s for s in doc["slides"] if s["id"] not in drop]
     for s in doc["slides"]:
         s["elements"] = [e for e in s["elements"]
-                         if not ((e["id"].startswith("dd-chip") and not cfg.get("keep_states")) or e.get("link") in drop)]
+                         if not ((e["id"].startswith("dd-chip") and not cfg.get("keep_states")) or e.get("link") in drop
+                                 or e.get("annotation"))]  # the author's notes to the builder
         s.pop("comments", None)  # review notes and agent requests are not for students
 
     supplied = json.loads(Path(args.answers).read_text(encoding="utf-8")) if args.answers else None
@@ -419,6 +428,81 @@ def cmd_students(args) -> None:
     print(f"STUDENTS  {url}")
 
 
+# ──────────────────────────────────────────────────────────────── audience
+
+def build_audience(deck: Path, cfg: dict, args) -> tuple[Path, dict]:
+    _, doc, _ = read_deck(deck)
+    if doc.get("template"):
+        die("this is a template master; publish a saved deck instance")
+    doc = copy.deepcopy(doc)
+    poll = doc.get("poll") or {}
+    session = poll.get("session")
+    service = poll.get("service") or next(
+        (e.get("service") for s in doc["slides"] for e in s["elements"] if e["type"] == "poll" and e.get("service")), "")
+    if not session:
+        die("this deck has no join code (doc.poll.session): turn on \"Let laptops follow the slides\" "
+            "in the editor's Present menu first, which gives it one")
+    if not service:
+        die("this deck has no poll service (doc.poll.service): laptops would have nowhere to follow from")
+    root = deck.parent
+    before = len(doc["slides"])
+    baked = [line for s in doc["slides"] for line in slide_tool.bake_elements(doc, s["elements"], root, final=True)]
+    bad = [line for line in baked if line.startswith("!")]
+    if bad:
+        die("a figure is not in the file and its source is missing:\n" + "\n".join(bad))
+    drop = {s["id"] for s in doc["slides"] if s.get("hidden")}
+    drop |= {s["id"] for s in doc["slides"] if s.get("stateOf") in drop}
+    doc["slides"] = [s for s in doc["slides"] if s["id"] not in drop]
+    for s in doc["slides"]:
+        s["elements"] = [e for e in s["elements"] if not e.get("annotation") and e.get("link") not in drop]
+        for k in ("comments", "notes"):
+            s.pop(k, None)
+    for k in ("collab", "agentNotes", "template", "requests"):
+        doc.pop(k, None)
+    doc["poll"] = {"session": session, "service": service, "audienceCopy": True}
+    doc["readonly"] = True
+    doc["docId"] = str(uuid.uuid4())
+    shell = config.shell()
+    if not shell.is_file():
+        die(f"no player shell at {shell}: cd {REPO / 'slides'} && npm run build:single")
+    out = (root / cfg["out"]).resolve() if cfg.get("out") else root / "build" / "publish" / f"{deck.stem}-audience.html"
+    html = deckio.splice(shell.read_text(encoding="utf-8"), doc)
+    if json.loads(DOC_RE.search(html).group(2)) != doc:
+        die("document failed its round trip; nothing written")
+    out.parent.mkdir(parents=True, exist_ok=True)
+    deckio.write_deck_atomic(out, html)
+    size = len(html.encode("utf-8"))
+    print(f"{deck.name}: {before} -> {len(doc['slides'])} slides, {size / 1e6:.1f} MB, join code {session} -> {out}")
+    for line in baked:
+        print(line)
+    if size > MAX_BYTES:
+        die(f"{size / 1e6:.1f} MB is over Cloudflare's 25 MiB per file")
+    return out, doc
+
+
+def cmd_audience(args) -> None:
+    deck = Path(args.deck).resolve()
+    _, all_ = deck_config(deck)
+    cfg = dict(all_.get(deck.name, {}).get("audience", {}))
+    out, _ = build_audience(deck, cfg, args)
+    if args.no_upload:
+        print("built only (--no-upload)")
+        return
+    name = args.name or cfg.get("name") or slug(deck.stem) + "-audience"
+    if args.dry_run:
+        print(f"DRY RUN  would upload {shown(out)} as {name}: {would_publish(name)}")
+        return
+    url = upload(out, name, owned=name == cfg.get("name"))
+    remember(deck, "audience", name=name, url=url)
+    # the deck learns its audience link, so the join page can offer it
+    target = slide_tool.open_target(str(deck))
+    if (target.doc.get("poll") or {}).get("audienceUrl") != url:
+        new = copy.deepcopy(target.doc)
+        new.setdefault("poll", {})["audienceUrl"] = url
+        slide_tool.commit(target, new, argparse.Namespace(agent="publish", dry_run=False), structure=False)
+    print(f"AUDIENCE  {url}   (republish after edits; turn on \"Let laptops follow the slides\" to present)")
+
+
 # ─────────────────────────────────────────────────────────────────── teach
 
 def cmd_teach(args) -> None:
@@ -539,7 +623,7 @@ def cmd_status(args) -> None:
     _, all_ = deck_config(deck)
     cfg = all_.get(deck.name, {})
     reg = cf_upload.load_registry()
-    for mode in ("students", "teach"):
+    for mode in ("students", "teach", "audience"):
         name = cfg.get(mode, {}).get("name")
         hit = reg.get(name) if name else None
         print(f"{mode:9}", f"{hit['url']}   updated {hit.get('updated', '?')[:16]}" if hit
@@ -576,6 +660,12 @@ def main() -> None:
                    help="skip the clean-up of assets nothing in the deck uses (done by default)")
     p.add_argument("--dry-run", action="store_true", help="run the checks; clean, upload and save nothing")
     p.set_defaults(func=cmd_teach)
+    p = sub.add_parser("audience", help="a copy the room opens on laptops to follow the slides")
+    p.add_argument("deck")
+    p.add_argument("--name", help="Cloudflare worker name (saved in publish.json)")
+    p.add_argument("--no-upload", action="store_true", help="build the copy only")
+    p.add_argument("--dry-run", action="store_true", help="build and check; upload nothing, save nothing")
+    p.set_defaults(func=cmd_audience)
     p = sub.add_parser("live", help="the deck on a link: follows every edit and saves the edits made there")
     p.add_argument("deck")
     p.add_argument("--slug")

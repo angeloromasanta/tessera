@@ -105,8 +105,20 @@ The person comments in the editor's review list (a field beside every slide;
 Enter sends and moves on to the next), and what is typed is saved in the
 deck, so it waits for whichever agent opens the deck next:
 
-- **beside a slide**: a request thread on that slide, with the selection it
-  was typed against when that slide was open;
+- **beside a slide**: a request thread on that slide (the whole slide: a
+  comment is never aimed at the selected element; requests made by shells
+  before 2026-12-10 may still carry `elementId`/`elementIds`);
+- **as annotation boxes on the slide**: the person presses N (or Annotate,
+  above the slide) and types a note in a dashed yellow box placed where the
+  thing should go ("chart here", "this bigger", "timeline of the 3 phases").
+  They are elements with `"annotation": true`, drawn only in the editor:
+  never in the show, a print or an exported copy. `slide.py requests` lists
+  them under the request of their slide, with position and size; `ls` marks a
+  slide that has them with `✎N`. **Build what each box says, where the box
+  is** (its frame is the layout the person sketched), then delete the box
+  (`slide.py rm DECK SLIDE --elem ID`, or drop it in a `set`). Boxes on a
+  slide with no open request are notes in progress: act on them only when a
+  request asks;
 - **on a new empty slide** (＋ between rows or New slide insert one and its
   field asks "What should this slide be?"): a request on that empty
   slide. **Build the slide there**, in place (`slide.py set`/`push` on that

@@ -108,6 +108,15 @@ export interface ElementBase {
    * those four are the conventions the built-in layouts use.
    */
   role?: string
+  /**
+   * An annotation: a note the author put on the slide for whoever builds it
+   * next ("chart here", "make this bigger"), drawn as a dashed sticky box in
+   * the editor and NEVER shown when presenting, printing or in an exported
+   * copy. Its position and size say where the thing it describes should go;
+   * an agent reads it (slide.py requests lists them), does what it says and
+   * deletes it. Added with the editor's Annotate button (N).
+   */
+  annotation?: boolean
 }
 
 export interface ShadowSpec {
@@ -710,6 +719,19 @@ export interface TesseraDoc {
      * Absent = fall back to the build's DEFAULT_POLL_HOST (usually nothing).
      */
     service?: string
+    /**
+     * Laptops may follow the slides (the audience view): while presenting, the
+     * deck sends the slide on screen to the poll service at every change
+     * (POST /api/follow), and an audience copy open on a laptop goes there.
+     * Toggled in the editor's Present menu; saved with the deck.
+     */
+    follow?: boolean
+    /** Where the audience copy is published (publish.py audience writes it):
+     *  the join page offers this link while following is on. */
+    audienceUrl?: string
+    /** This file IS an audience copy: it opens as the follow view (a player
+     *  that goes to the presenter's slide, may look back, never ahead). */
+    audienceCopy?: boolean
   }
   /**
    * Change requests about the whole deck ("improve the flow"), typed in the

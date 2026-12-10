@@ -102,8 +102,12 @@ let askDismissed = false
  * one box. Resolves false when they dismiss it, and the original error is then
  * shown as normal. An `auto` ask (not a press) stays quiet after a dismissal.
  */
+/** An audience laptop (follow.ts) is never asked for the lecturer key. */
+let noKeyPrompts = false
+export function setNoKeyPrompts(on: boolean): void { noKeyPrompts = on }
+
 export function askForLecturerKey(service?: string, auto = false): Promise<boolean> {
-  if (typeof document === 'undefined') return Promise.resolve(false)
+  if (typeof document === 'undefined' || noKeyPrompts) return Promise.resolve(false)
   if (asking && !asking.box.isConnected) asking.close(false) // its show ended
   if (asking) return asking.done
   if (auto && askDismissed) return Promise.resolve(false)
@@ -586,6 +590,58 @@ export async function publishActive(
     lastPublished = ''
     // Mid-talk this is silent — the show goes on, and the slide's own counter
     // already reports network trouble. A deliberate press says so out loud.
+    if (opts.force) throw netError(e)
+    return false
+  }
+}
+
+// --- laptops following the slides (the audience view) -------------------------
+
+/**
+ * Where the room's laptops open the slides: the published audience copy
+ * (`doc.poll.audienceUrl`, written by publish.py audience), else this page
+ * itself when it is served over the web (a hosted deck), opened as the
+ * follow view (`#audience`). '' when there is none (a deck opened from disk).
+ */
+export function audienceLink(doc: Pick<TesseraDoc, 'poll'>): string {
+  const own = doc.poll?.audienceUrl?.trim()
+  if (own && /^https?:\/\//i.test(own)) return own
+  if (typeof location === 'undefined' || !/^https?:$/.test(location.protocol)) return ''
+  if (/^(localhost|127\.|\[::1\])/.test(location.hostname)) return ''
+  return location.href.split('#')[0] + '#audience'
+}
+
+let lastFollow = ''
+
+/**
+ * Tell the room's laptops where the show is (POST /api/follow): ONE request per
+ * slide change, however many laptops follow, because the service pushes the
+ * slide down each laptop's open socket. Silent and deduped like publishActive;
+ * a refused or failed send is retried on the next change.
+ */
+export async function publishFollow(
+  doc: TesseraDoc,
+  state: { on: boolean; slide?: string; furthest?: string },
+  opts: { service?: string; force?: boolean } = {},
+): Promise<boolean> {
+  const session = doc.poll?.session
+  if (!session) return false
+  const host = pollHost(opts.service ? { service: opts.service } : undefined)
+  if (!host) return false
+  const url = audienceLink(doc)
+  const payload = JSON.stringify({ s: session, on: state.on, slide: state.slide, furthest: state.furthest, url: url || undefined })
+  if (!opts.force && payload === lastFollow) return true
+  lastFollow = payload
+  try {
+    const send = () => presenterFetch(`${host}/api/follow`, {
+      method: 'POST', headers: { 'content-type': 'application/json' }, keepalive: true, body: payload,
+    })
+    let r = await send()
+    if (isLocked(r) && opts.force && await askForLecturerKey(host)) r = await send()
+    if (!r.ok) throw new Error(await readError(r))
+    return true
+  } catch (e) {
+    lastFollow = ''
     if (opts.force) throw netError(e)
     return false
   }

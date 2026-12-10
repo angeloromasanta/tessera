@@ -16,8 +16,8 @@ button (Saved / Saving… / Not saved to the file; a click or ⌘S saves) and it
 ▾ (Save a copy…, Version history…; Export a frozen copy…,
 `editor/export-frozen.ts`; Export answers (Excel) and Clear answers… for a
 deck with questions; Pause agent edits where an agent can connect), then
-**Present ▾** (Present in this tab, Present in a new tab, Open speaker view, and for a deck with
-questions the join code, `editor/joincode.ts`). A slide an agent changes gets a
+**Present ▾** (Present in this tab, Present in a new tab, Open speaker view, for a deck with
+questions the join code, `editor/joincode.ts`, and Let laptops follow the slides). A slide an agent changes gets a
 green ring on its thumbnail for 5 s after each edit (`tessera-agent-edited`
 from `agent-editor.ts`; request status and replies do not count).
 
@@ -632,4 +632,32 @@ writes re-signs its slide so the poll on screen is not remounted. Agent edits
 no longer wait for a show in their own tab (`agent-bridge.ts` `busy`); only
 `goTo` does. Tabs pair by `docId`, so a template instantiation (a new docId
 on every open) pairs only once saved.
+
+**Annotation boxes; comments are not aimed at the selection (2026-12-10).**
+N or Annotate (beside ‹ › above the slide, `Editor.addAnnotation`) inserts a
+text element with `annotation: true` and a placeholder, in edit. `render.ts`
+gives it the class `tessera-annotation` (dashed yellow sticky, `styles.css`)
+and `renderSlide` skips it whenever `hidePlaceholders` is set (present, print,
+speaker view); `frozenDoc`, `publish.py students|audience` and `follow.ts` drop
+it. `slide.py requests` prints a slide's boxes under its open request
+(`annotations`), `ls` marks them `✎N`. The review list's comment fields
+(`RowAsk`, `AskBar`) no longer attach `elementId(s)` from the selection nor
+show the "About …" chip: pointing at a place is what the boxes are for.
+Old requests keep their element ids and the phone cards still show them.
+
+**Laptops follow the slides (2026-12-10, `follow.ts`).** `doc.poll.follow`
+(Present ▾ toggle, `Editor.toggleFollow`) makes present mode POST each
+settled slide (250 ms debounce) with the furthest one reached
+(`furthestBySession`, per tab) to `/api/follow` (`poll.ts publishFollow`,
+deduped like `publishActive`). A file with `poll.audienceCopy`, or any deck
+opened with `#audience`, boots `audienceMode` instead of the editor/player:
+annotations, notes and comments are stripped in memory, slides past the
+furthest are marked hidden (so the show's walk skips them), one WebSocket
+`/api/live?s=CODE&ch=follow` brings `{t:"follow"}` messages (reconnect with
+backoff, 30 s pings), `startPresentation(…, { audience, onSlide })` follows
+with `goToId`, and a pill brings a viewer who looked back to the speaker.
+`audienceShow` in `present.ts` stops such a show from publishing to the
+session or follow, claiming the code, asking for the lecturer key (S and K are
+inert) and reading poll answers. `audienceLink` is `poll.audienceUrl`, else
+the hosted page's own URL with `#audience`, else none (a file on disk).
 

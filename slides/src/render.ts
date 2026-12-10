@@ -20,7 +20,7 @@ const SVG_NS = 'http://www.w3.org/2000/svg'
 export interface RenderOpts {
   /** render svg elements as <img> (cheap DOM) — used by thumbnails */
   svgAsImage?: boolean
-  /** hide empty placeholder text entirely — present mode and print */
+  /** hide empty placeholder text entirely, and annotations — present mode and print */
   hidePlaceholders?: boolean
   /** media (video/audio) accepts pointer input — PRESENT only. On the editor
    *  canvas it stays inert so its native controls don't swallow selection. */
@@ -1534,6 +1534,8 @@ export function renderElement(el: SlideElement, doc: TesseraDoc, opts: RenderOpt
   if (el.link) node.dataset.link = el.link
   if (el.group) node.dataset.group = el.group
   if (el.showOnHover) node.dataset.showOnHover = el.showOnHover
+  // an author's note to the next builder: a dashed sticky box (styles.css)
+  if (el.annotation) node.classList.add('tessera-annotation')
   applyElementFrame(node, el)
 
   switch (el.type) {
@@ -1787,7 +1789,11 @@ export function renderSlide(slide: Slide, doc: TesseraDoc, opts: RenderOpts = {}
   surface.style.height = `${doc.size.height}px`
   surface.style.background = slide.background
   const fields = opts.fields ?? fieldContext(doc, slide)
-  for (const el of slide.elements) surface.appendChild(renderElement(el, doc, { ...opts, fields }))
+  for (const el of slide.elements) {
+    // annotations are the author's notes: never in the show or a print
+    if (el.annotation && opts.hidePlaceholders) continue
+    surface.appendChild(renderElement(el, doc, { ...opts, fields }))
+  }
   return surface
 }
 

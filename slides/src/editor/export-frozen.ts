@@ -64,7 +64,8 @@ export async function frozenDoc(source: TesseraDoc): Promise<TesseraDoc> {
   doc.slides = doc.slides.filter((s) => !drop.has(s.id))
   if (!doc.slides.length) throw new Error(t('Nothing left to export: every slide is hidden or reads the poll service.'))
   for (const s of doc.slides) {
-    s.elements = s.elements.filter((e) => !(e.link && drop.has(e.link)))
+    // annotations are the author's notes to the builder, not slide content
+    s.elements = s.elements.filter((e) => !(e.link && drop.has(e.link)) && !e.annotation)
     dropDevSrc(s.elements)
     delete s.comments // review notes and agent requests are not for the audience
   }

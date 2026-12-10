@@ -1,7 +1,8 @@
 // SPDX-License-Identifier: MIT
 // The places a person writes in the AI-native editor, besides the slide:
-//   AskBar      — one line that grows, aimed at a slide (and at the selected
-//                 element, shown as a chip) or at the whole deck. A request is
+//   AskBar      — one line that grows, aimed at a slide or at the whole deck
+//                 (never at the selected element: to point at a place on the
+//                 slide, the person adds an annotation box). A request is
 //                 a Slide.comments thread flagged `request` — doc.requests for
 //                 the whole deck — (see ../requests.ts): it is saved in the
 //                 file, so whichever agent opens the deck next finds it, and an
@@ -76,8 +77,6 @@ export class AskBar {
   readonly root = div('ed-ask')
   private input = document.createElement('textarea')
   private target = div('ed-ask-target')
-  /** the selection the person took off the request with the chip's × */
-  private dropped = ''
 
   constructor(parent: HTMLElement, private store: Store, private opts: AskOptions = {}) {
     this.input.className = 'ed-agent-input ed-ask-input'
@@ -99,8 +98,7 @@ export class AskBar {
     this.root.append(bar)
     parent.appendChild(this.root)
 
-    store.on('current', () => { this.dropped = ''; this.paint() })
-    store.on('selection', () => this.paint())
+    store.on('current', () => this.paint())
     store.on('doc', () => this.paint())
     this.paint()
     // a narrow column wraps the placeholder: the field grows to show it all
@@ -112,28 +110,12 @@ export class AskBar {
 
   focus() { this.input.focus() }
 
-  private selected(): string[] {
-    if (this.opts.scope === 'deck') return []
-    const sel = this.store.selection.filter((id) => this.store.slide?.elements.some((e) => e.id === id))
-    return sel.join(',') === this.dropped ? [] : sel
-  }
-
   private paint() {
     const slide = this.store.slide
     if (!slide) return
     const n = this.store.currentIndex + 1
-    const sel = this.selected()
     this.target.textContent = ''
     if (!this.opts.compact && this.opts.scope !== 'deck') this.target.append(el('span', 'ed-ask-slide', `${t('Slide')} ${n}`))
-    if (sel.length) {
-      const first = slide.elements.find((e) => e.id === sel[0])
-      const what = sel.length > 1 ? t('{n} elements', { n: sel.length }) : elementLabel(first)
-      const x = el('button', 'ed-ask-drop', '×')
-      x.title = t('Ask about the whole slide instead')
-      x.addEventListener('click', (ev) => { ev.stopPropagation(); this.dropped = this.store.selection.join(','); this.paint() })
-      this.target.append(el('span', 'ed-ask-el', what), x)
-    }
-    this.target.classList.toggle('has-el', sel.length > 0)
     this.target.hidden = !this.target.childNodes.length
     const ph = this.opts.placeholder?.()
       ?? (this.opts.scope === 'deck' ? t('Ask for a change to the whole deck…') : t('Ask for a change to this slide…'))
@@ -153,12 +135,7 @@ export class AskBar {
   private send() {
     const text = this.input.value.trim()
     if (!text) return
-    const sel = this.selected()
-    const c: Comment = {
-      id: uid('req'), request: true, status: 'open', author: this.author(), text, at: new Date().toISOString(),
-      ...(sel.length ? { elementId: sel[0] } : {}),
-      ...(sel.length > 1 ? { elementIds: sel } : {}),
-    }
+    const c: Comment = { id: uid('req'), request: true, status: 'open', author: this.author(), text, at: new Date().toISOString() }
     const deck = this.opts.scope === 'deck'
     const slideId = deck ? '' : this.store.slide.id
     quiet(this.store, () => this.store.commit(() => {
@@ -371,7 +348,6 @@ export class RowAsk {
   readonly root = div('ed-row-ask')
   readonly input = document.createElement('textarea')
   private reqs = div('ed-row-reqs')
-  private target = div('ed-row-target')
   private open = false
   private sig = ''
   /** the request whose text is being edited, if any: the list holds still */
@@ -402,7 +378,7 @@ export class RowAsk {
     // a click in the comment side is not a click on the slide (selection, drag)
     this.root.addEventListener('click', (ev) => ev.stopPropagation())
     this.root.addEventListener('mousedown', (ev) => ev.stopPropagation())
-    this.root.append(this.reqs, this.target, this.input)
+    this.root.append(this.reqs, this.input)
     this.paint()
   }
 
@@ -415,13 +391,6 @@ export class RowAsk {
     return this.slideId === null ? undefined : this.store.doc.slides.find((s) => s.id === this.slideId)
   }
 
-  /** The selection on this row's slide when it is the open one: the request
-   *  is aimed at it (a chip says so). */
-  private selected(): string[] {
-    if (this.slideId === null || this.store.slide?.id !== this.slideId) return []
-    return this.store.selection.filter((id) => this.store.slide.elements.some((e) => e.id === id))
-  }
-
   grow() {
     if (!this.input.isConnected || !this.input.offsetWidth) return
     this.input.style.height = 'auto'
@@ -432,9 +401,8 @@ export class RowAsk {
   paint() {
     const reqs = this.threads()
     const s = this.slide()
-    const sel = this.selected()
     if (this.editing) { this.sig = ''; return } // repaint once the edit ends
-    const sig = JSON.stringify([reqs, this.open, sel, s?.elements.length === 0, this.reopened])
+    const sig = JSON.stringify([reqs, this.open, s?.elements.length === 0, this.reopened])
     if (sig === this.sig) return
     this.sig = sig
     hideReply(true) // its dot may be about to go
@@ -456,12 +424,6 @@ export class RowAsk {
       this.reqs.appendChild(more)
     }
     for (const c of shown) this.reqs.appendChild(this.line(c))
-    this.target.textContent = ''
-    if (sel.length) {
-      const first = this.store.slide.elements.find((e) => e.id === sel[0])
-      this.target.append(el('span', '', `${t('About')} ${sel.length > 1 ? t('{n} elements', { n: sel.length }) : elementLabel(first)}`))
-    }
-    this.target.hidden = !sel.length
     this.input.placeholder = this.slideId === null
       ? (reqs.length ? t('Add another comment on the whole deck…') : t('Comment on the whole deck, e.g. improve the flow…'))
       : s && !s.elements.length && !reqs.length ? t('What should this slide be?')
@@ -589,12 +551,7 @@ export class RowAsk {
   private send(): boolean {
     const text = this.input.value.trim()
     if (!text) return false
-    const sel = this.selected()
-    const c: Comment = {
-      id: uid('req'), request: true, status: 'open', author: authorName(), text, at: new Date().toISOString(),
-      ...(sel.length ? { elementId: sel[0] } : {}),
-      ...(sel.length > 1 ? { elementIds: sel } : {}),
-    }
+    const c: Comment = { id: uid('req'), request: true, status: 'open', author: authorName(), text, at: new Date().toISOString() }
     const slideId = this.slideId
     quiet(this.store, () => this.store.commit(() => {
       if (slideId === null) { this.store.doc.requests = [...(this.store.doc.requests ?? []), c]; return }

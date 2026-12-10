@@ -1315,3 +1315,31 @@ origin, `/api/blob` serves HTML, markdown and text under a CSP `sandbox`
 (scripts run in an opaque origin, never as the join page) and markdown as
 plain text; a PDF is served as is, because a sandbox blocks the browser's PDF
 viewer. Images keep their 600 kB cap.
+
+
+## 2026-12-10 — annotation boxes replace aiming a comment at the selection
+
+The person drafts a slide by placing boxes where things should go ("chart
+here") and lets the agent finish it. A box is an ordinary text element with
+`annotation: true`, so it moves, resizes and types like any text and travels
+in the file, but render skips it outside the editor and every export drops
+it. Chosen over a new element type (every tool, renderer and validator would
+need it) and over comment markers (a point, not a frame). The selection chip
+on comment fields went: it was not used, and it silently attached element ids
+to a comment typed while something happened to be selected.
+
+## 2026-12-10 — laptops follow the slides through the join code's socket
+
+Audience laptops follow the presenter over the existing Durable Object of the
+join code: a `follow` socket channel that receives the slide IN the pushed
+message, so a laptop costs one request for the talk and a slide change one
+POST, whatever the room size. Rejected: having laptops re-read on a "changed"
+signal like phones do (one request per laptop per slide, about 10k for a
+class), and a local classroom server (the experimental fork), which needs the
+presenter's machine reachable. Follow messages never wake the default
+channel, so the phones are not re-read at every slide; only turning following
+on/off or a new link does. The laptops open a published audience copy
+(`publish.py audience`: no notes, comments or annotations); a hosted full deck
+with `#audience` also works. Polls are drawn without answers on laptops;
+figures that read the service still do, which is the remaining cost.
+

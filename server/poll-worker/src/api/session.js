@@ -92,7 +92,7 @@ export default async function handler(req, res) {
       // normal state of a room that arrived before the speaker started.
       // `exists`: a join code no longer has to start with `s`, so the join
       // page asks whether the code it was handed is a session at all.
-      return json(res, 200, { session, exists: !!state, active: state?.active ?? null, at: state?.at ?? '' })
+      return json(res, 200, { session, exists: !!state, active: state?.active ?? null, at: state?.at ?? '', follow: state?.follow ?? null })
     }
 
     if (req.method !== 'POST') return json(res, 405, { error: 'method not allowed' })

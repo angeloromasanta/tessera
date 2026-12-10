@@ -1,0 +1,64 @@
+// GET  /api/follow?s=CODE  → { follow: { on, slide, furthest, url, at } | null }
+// POST /api/follow  { s, on, slide, furthest, url }  → { ok: true }
+//
+// Laptops following the slides (the audience view). The presenting deck POSTs
+// the slide on screen at every slide change while "Audience can follow" is on;
+// each laptop holds ONE WebSocket to /api/live?s=CODE&ch=follow and the slide
+// arrives INSIDE the pushed message, so a slide change costs one request (this
+// POST) however many laptops follow. A laptop never re-reads on a change.
+//
+// The phones' join page is not woken by slide changes: only turning following
+// on or off, or a new audience link, signals the default channel (the join page
+// then re-reads /api/session, which carries { on, url } to show "Open the
+// slides on this device").
+//
+// WHO MAY WRITE: the presenter (it moves every laptop in the room), so POST
+// needs the lecturer key when LECTURER_PASSWORD is configured. GET stays open.
+
+import { preflight, json, body, badSession, sessionFrom, denyLecturer } from './_lib.js'
+import { current } from '../context.js'
+
+/** Slide ids are uid()s ("slide-abc123"), template ids ("s15") or names. */
+const SLIDE_ID = /^[A-Za-z0-9_.:-]{1,80}$/
+
+/** Keep only what a laptop needs, at sizes it can use. */
+export function cleanFollow(b) {
+  const out = { on: !!b?.on }
+  const slide = String(b?.slide ?? '')
+  if (SLIDE_ID.test(slide)) out.slide = slide
+  const furthest = String(b?.furthest ?? '')
+  if (SLIDE_ID.test(furthest)) out.furthest = furthest
+  const url = String(b?.url ?? '').trim()
+  if (url.length <= 500 && /^https?:\/\/[^\s"<>]+$/i.test(url)) out.url = url
+  return out
+}
+
+export default async function handler(req, res) {
+  if (preflight(req, res)) return
+  const self = current.getStore()?.self
+  if (!self) return json(res, 500, { error: 'internal server error' })
+
+  try {
+    if (req.method === 'GET' || req.method === 'HEAD') {
+      const session = String(req.query.s ?? '').trim().toLowerCase()
+      if (badSession(session)) return json(res, 400, { error: 'bad code' })
+      res.setHeader('cache-control', 'no-store')
+      return json(res, 200, { follow: self.followGet() })
+    }
+
+    if (req.method !== 'POST') return json(res, 405, { error: 'method not allowed' })
+    if (denyLecturer(req, res)) return
+
+    const b = body(req)
+    const { mismatch, code: session } = sessionFrom(req, b)
+    if (mismatch) return json(res, 400, { error: 'code mismatch' })
+    if (badSession(session)) return json(res, 400, { error: 'bad code' })
+    if (JSON.stringify(b ?? null).length > 4_000) return json(res, 413, { error: 'payload too large' })
+
+    const follow = self.followSet(cleanFollow(b))
+    return json(res, 200, { ok: true, follow })
+  } catch (e) {
+    console.error('follow:', e)
+    return json(res, 500, { error: 'internal server error' })
+  }
+}

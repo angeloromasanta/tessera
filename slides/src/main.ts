@@ -25,6 +25,7 @@ import { Store } from './store'
 import { Editor } from './editor/editor'
 import { frozenDoc } from './editor/export-frozen'
 import { startPresentation } from './present'
+import { audienceMode } from './follow'
 import { SyncSession } from './sync/session'
 import { connectAgentBridge } from './agent-bridge'
 import { watchDevFigures } from './dev-figures'
@@ -108,7 +109,9 @@ function bootWith(doc: TesseraDoc) {
   // The deck's own poll deployment, before anything can render a poll (the
   // join URL and QR on a static slide read it too).
   setDeckPollHost(doc.poll?.service)
-  if (doc.readonly) playerMode(doc)
+  // the audience view: a laptop in the room following the presenter (follow.ts)
+  if (doc.poll?.audienceCopy || location.hash === '#audience') audienceMode(doc)
+  else if (doc.readonly) playerMode(doc)
   else editorMode(doc)
 }
 

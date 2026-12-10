@@ -6,6 +6,7 @@ Everything goes through `$T/publish.py`. Pick the target from what was asked:
 |---|---|---|
 | slides **for students**, a copy to share | `publish.py students DECK.html` | a Cloudflare Worker, `https://<name>.<subdomain>.workers.dev` |
 | a link **to present from** (editor, live polls) | `publish.py teach DECK.html` | the same, full deck |
+| slides the room **follows on their laptops** during the talk | `publish.py audience DECK.html` | the same, a follow copy |
 | **watch and edit** from a phone or another computer | `publish.py live DECK.html` | the live link, `$TESSERA_LIVE_URL/deck/<slug>` |
 | a frozen **file** to hand over (no upload) | `publish.py students DECK.html --no-upload` | `$DECK_DIR/build/publish/<deck>-students.html` |
 | what is already out | `publish.py status DECK.html` | |
@@ -13,6 +14,7 @@ Everything goes through `$T/publish.py`. Pick the target from what was asked:
 ```bash
 $PY $T/publish.py students $DECK_DIR/<deck>.html --name <worker-name>
 $PY $T/publish.py teach    $DECK_DIR/<deck>.html --name <worker-name>
+$PY $T/publish.py audience $DECK_DIR/<deck>.html            # name defaults to <deck>-audience
 $PY $T/publish.py live     $DECK_DIR/<deck>.html            # --stop when done
 ```
 
@@ -108,6 +110,35 @@ hosted copy stay in that browser: the file here is the source. A deck with
 unreconciled live edits (not yet in its spec) is refused: reconcile first.
 Redeploy after each edit the presenter should see in the link (the same
 command, no `--name`).
+
+## audience: the room follows on their laptops
+
+The presenter turns on **Present ▾ → Let laptops follow the slides** (saved in
+the deck as `poll.follow`; it gives the deck a join code if it has none). While
+presenting, the deck then sends the slide on screen to the poll service at
+each change (`POST /api/follow`, one request per change), and every laptop
+that opened the audience copy goes there. A viewer may look back (a "Back to
+the speaker" pill returns), never ahead of the furthest slide shown. The join
+page (the QR the phones scan) shows "Follow the slides on this device ↗"
+while following is on.
+
+`publish.py audience DECK.html` builds and uploads the copy: a player
+(`readonly`, own `docId`) with `poll: {session, service, audienceCopy: true}`;
+speaker notes, comments, requests, annotations and `agentNotes` are dropped,
+hidden slides too (states kept); polls stay but are drawn without their
+answers. It writes the link into the deck (`poll.audienceUrl`), which is the
+link the join page offers. Republish after edits that the room should see.
+A hosted full deck (`teach`) also works: its link with `#audience` opens the
+follow view, and is what the join page offers when no audience copy exists
+(but the file then carries the notes).
+
+**Cost** (Workers Free): each laptop holds one WebSocket (one request when it
+connects; slide changes arrive inside it, pings are answered without waking
+the service), and each slide change is one POST from the presenter: a class
+of 60 laptops and 100 slide changes is about 200 requests. A figure that reads
+the poll service (word cloud, hive, game screen) reads it from each laptop
+while it is on screen, like a phone would: the largest cost of a follow
+session, so keep such slides few.
 
 ## live: the deck on a link, edited from anywhere
 

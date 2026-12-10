@@ -150,7 +150,11 @@ reads: one line on what changed. Any agent can serve them; nothing here is speci
 `request: true`; a whole-deck one is an entry of the top-level `requests`
 array (added 2026-10-28; older shells keep it unread). Both are
 `{id, text, author, at, status: "open"|"working"|"done", elementId?, elementIds?,
-replies?: [{id, author, text, at}], resolved?}`. They save with the file, sync
+replies?: [{id, author, text, at}], resolved?}` (`elementId`/`elementIds`
+only on requests from shells before 2026-12-10, which aimed a comment at the
+selection; the person now points at places with annotation boxes: elements
+with `"annotation": true`, never shown when presenting, see
+`guide/editing.md`). They save with the file, sync
 between tabs (`doc.requests` as one last-writer-wins register), and are
 patched like any other field (`requests` is a patch root). A request on an
 empty slide asks the agent to build that slide where it sits. Canvas comment

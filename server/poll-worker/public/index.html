@@ -30,6 +30,9 @@
     background: var(--card); border: 1px solid var(--line);
     border-radius: 16px; padding: 20px;
   }
+  .slides-link { display: block; margin: 0 0 14px; padding: 10px 12px; border: 1px solid var(--line);
+    border-radius: 10px; color: var(--accent); text-decoration: none; font-weight: 600; font-size: 14px; }
+  .slides-link:hover { border-color: var(--accent); }
   .kicker { font-size: 12px; letter-spacing: .08em; text-transform: uppercase; color: var(--dim); margin: 0 0 10px; }
   h1 { font-size: clamp(20px, 5.5vw, 27px); line-height: 1.25; margin: 0 0 18px; font-weight: 650; }
   h1.pending { color: var(--dim); font-weight: 500; }
@@ -167,6 +170,8 @@
 <body>
 <main>
   <div class="card">
+    <!-- The speaker lets laptops follow the slides: the link to them. -->
+    <a class="slides-link hide" id="slidesLink" target="_blank" rel="noopener">Follow the slides on this device ↗</a>
     <p class="kicker" id="kicker">Audience question</p>
     <p class="who hide" id="who"><span id="whoName"></span><button type="button" id="whoChange">not you?</button></p>
 
@@ -307,6 +312,7 @@ const el = {
   lowLabel: $('lowLabel'), highLabel: $('highLabel'),
   quizWrap: $('quizWrap'), quizList: $('quizList'), quizSend: $('quizSend'), quizNote: $('quizNote'),
   activityWrap: $('activityWrap'), activityFrame: $('activityFrame'),
+  slidesLink: $('slidesLink'),
   thanks: $('thanks'), thanksHead: $('thanksHead'), thanksNote: $('thanksNote'), again: $('again'),
 };
 
@@ -833,6 +839,10 @@ async function poll() {
   try {
     const r = await fetch('/api/session?s=' + encodeURIComponent(code), { cache: 'no-store' });
     const d = await r.json();
+    // The speaker lets laptops follow the slides: offer them, whatever is asked.
+    const url = d.follow && d.follow.on && /^https?:\/\//i.test(d.follow.url || '') ? d.follow.url : '';
+    if (url) el.slidesLink.href = url;
+    show(el.slidesLink, !!url);
     const next = d.active || null;
     const sig = sigOf(next);
     // Re-render only when the question actually changed. Otherwise a half-typed
