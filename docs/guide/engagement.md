@@ -535,7 +535,7 @@ answers, then the scratch poll is cleared).
 | the room's page never changes question | no `doc.poll.session` |
 | phones can't answer | code typo (`o/0`, `l/1`, `s/5`), or the bucket hit 500 |
 | activity blank on phones | it used `localStorage`, a CDN, or a blocked fetch |
-| `401` on Summarize / Clear / present | the deck has not been given the lecturer key |
+| `401` on Summarize / Clear / present | the deck has not been given the lecturer key, or it has a typo: K during the show, or Present ▾ → Lecturer key… (Show reveals it) |
 | reading embed empty, `answersWithheld` | no key sent: presenter must enter it; page must send `x-tessera-lecturer` |
 | slide blank only when the slideshow STARTS on it | its page scales itself with `innerWidth` and ran before the frame had a size: `$PY $T/fitguard.py --deck DECK.html --fix` (or by hand: skip a zero size and re-fit on `load`, a `ResizeObserver` and a 1 s timer, as `fit()` in `$KIT/engage/groups.html`) |
 | `error 1010` from a script | no `user-agent` header: Cloudflare refuses the client's default one ("The wire contract") |

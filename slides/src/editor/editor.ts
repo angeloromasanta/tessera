@@ -5,7 +5,7 @@
 
 import type { Store } from '../store'
 import {
-  asTemplateFile, defaultImage, defaultText, dropDevSrc, emptySlide, forkFigureAssets, newDocId, parseDoc, pollConfigured, pollSessionCode, readableInk, remintDeckPollCodes, remintPollCodes, syncLinkedChart, uid,
+  asTemplateFile, defaultImage, defaultText, dropDevSrc, emptySlide, forkFigureAssets, lecturerKey, newDocId, parseDoc, pollConfigured, pollSessionCode, readableInk, remintDeckPollCodes, remintPollCodes, syncLinkedChart, uid,
   type ChartElement, type Slide, type SlideElement, type TableElement,
 } from '../model'
 import { injectFonts } from '../fonts'
@@ -17,7 +17,7 @@ import { PhoneView, watchPhone } from './phone'
 import { exportFrozenCopy } from './export-frozen'
 import { openJoinCodePop } from './joincode'
 import { startPresentation } from '../present'
-import { audienceLink, clearAllResponses, ensureLecturerKey, exportPollsXlsx, pollsOf, publishFollow } from '../poll'
+import { askForLecturerKey, audienceLink, clearAllResponses, ensureLecturerKey, exportPollsXlsx, pollsOf, publishFollow } from '../poll'
 import { adoptStoredHandle, canWriteInPlace, hasFileHandle, isEncryptionActive, saveFile, serializeJsonParts, writeUpdatedFile } from '../save'
 import { addVersion, clearRecovery, docContentKey, getRecovery, listVersions, pruneOld, putRecovery } from '../autosave'
 import type { BridgeSave } from '../agent-bridge'
@@ -309,6 +309,8 @@ export class Editor {
       sep('ed-join-only')
       item(ICONS.key, t('Join code'), t('Join code — the code the audience types to answer this deck’s polls'),
         () => openJoinCodePop(this.store, group, (m) => this.toast(m)), 'ed-join-only ed-join-item')
+      item(ICONS.key, t('Lecturer key…'), t('The key this computer uses to run the polls: check it or fix a typo. It is never saved into the deck.'),
+        () => void this.editLecturerKey(), 'ed-join-only ed-lecturer-item')
       sep()
       item(ICONS.laptop, t('Let laptops follow the slides'),
         t('The room opens the slides on their laptops and follows you: they can look back, never ahead. One request per slide change on the poll service, however many laptops follow.'),
@@ -597,6 +599,14 @@ export class Editor {
       this.toast(t('Cleared {n} responses from {q} questions.', { n: r.cleared, q: r.questions - r.failed.length }))
     } catch (err) {
       alert(t('Could not clear responses: {err}', { err: String((err as Error)?.message ?? err) }))
+    }
+  }
+
+  /** Present ▾ → Lecturer key…: the saved key, masked, to check or fix. */
+  private async editLecturerKey() {
+    const service = pollsOf(this.store.doc)[0]?.el.service
+    if (await askForLecturerKey(service, false, 'edit')) {
+      this.toast(lecturerKey() ? t('Lecturer key saved') : t('Lecturer key removed'))
     }
   }
 

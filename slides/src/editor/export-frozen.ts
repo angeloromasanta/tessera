@@ -5,8 +5,8 @@
 // students` (freeze_polls + build_students), minus the deck-specific options.
 
 import type { Store } from '../store'
-import { dropDevSrc, lecturerKey, newDocId, pollHost, setLecturerKey, type TesseraDoc, type PollElement, type Slide } from '../model'
-import { fetchPoll } from '../poll'
+import { dropDevSrc, lecturerKey, newDocId, pollHost, type TesseraDoc, type PollElement, type Slide } from '../model'
+import { askForLecturerKey, fetchPoll } from '../poll'
 import { serializeFile, writeUpdatedFileAs } from '../save'
 import { t } from '../i18n'
 import { GAME_META, OFFLINE_OK_META } from '../legacy'
@@ -89,12 +89,12 @@ export async function frozenDoc(source: TesseraDoc): Promise<TesseraDoc> {
 
 export async function exportFrozenCopy(store: Store, toast: (m: string) => void) {
   const hasPolls = store.doc.slides.some((s) => s.elements.some((e) => e.type === 'poll' && !(e as PollElement).frozen))
-  // Asked before the picker, synchronously, so the click still counts as the
-  // user's gesture. Empty is fine: an ungated service needs no key.
+  // Asked before the picker, in the page's own masked box (a browser prompt
+  // shows the key as it is typed). Empty is fine: an ungated service needs no
+  // key. Cancel stops the export.
   if (hasPolls && !lecturerKey()) {
-    const k = window.prompt(t('Lecturer key for this deck’s poll service (leave empty if it has none). It stays on this computer.'), '')
-    if (k === null) return
-    setLecturerKey(k)
+    const service = store.doc.slides.flatMap((s) => s.elements).find((e): e is PollElement => e.type === 'poll')?.service
+    if (!(await askForLecturerKey(service, false, 'optional'))) return
   }
   try {
     // Prepare the frozen doc BEFORE opening the save picker so any fetch/key

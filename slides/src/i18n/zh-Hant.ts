@@ -279,4 +279,11 @@ export const zhHant: Catalog = {
   "Laptops may skip ahead ✓": "允許筆電往前翻 ✓",
   "Laptops can now browse the whole deck": "筆電現在可以瀏覽整份簡報",
   "Laptops can look back, never past the furthest slide shown": "筆電可以往回看，不能超過已展示的最遠一頁",
+  "Show": "顯示",
+  "Hide": "隱藏",
+  "Lecturer key…": "講師金鑰…",
+  "Lecturer key saved": "講師金鑰已儲存",
+  "Lecturer key removed": "講師金鑰已移除",
+  "The key this computer uses to run the polls: check it or fix a typo. It is never saved into the deck.": "這台電腦執行投票所用的金鑰：可在此檢查或更正輸入錯誤。它不會儲存到簡報中。",
+  "The lecturer key this computer uses for the poll service. Fix a typo here, or empty the field to forget the key. It is never saved into the deck.": "這台電腦用於投票服務的講師金鑰。可在此更正輸入錯誤，或清空此欄以忘記金鑰。它不會儲存到簡報中。",
 }

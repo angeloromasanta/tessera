@@ -965,6 +965,9 @@ body.ed-col-resizing, body.ed-thumbcol-resizing { cursor: col-resize; user-selec
   display: block; width: 100%; box-sizing: border-box; margin-top: 10px; padding: 10px 12px;
   font: 400 16px system-ui, sans-serif; color: #16202e; background: #fff; border: 1px solid #9aa4b2; border-radius: 8px;
 }
+.tessera-keybox-field { display: flex; gap: 8px; margin-top: 10px; }
+.tessera-keybox-field input { margin-top: 0; flex: 1; min-width: 0; }
+.tessera-keybox button.tessera-keybox-show { flex: none; padding: 8px 12px; }
 .tessera-keybox p { margin: 12px 0 16px; }
 .tessera-keybox form > div { display: flex; justify-content: flex-end; gap: 8px; }
 .tessera-keybox button {

@@ -2,6 +2,14 @@
 
 ## Unreleased
 
+- **Lecturer key in the Present menu.** Present ▾ → Lecturer key… opens the
+  key this computer holds, masked, to check or fix a typo (Show reveals it;
+  empty forgets it). Every place the key is typed masks it now: the box at
+  the start of the show and on K, and the frozen export, which used a browser
+  prompt that showed the key in plain text. `shoot.py` cancels the on-slide
+  key box before each shot (it covered every shot of a deck with polls and
+  held the arrow keys, so later shots repeated one slide).
+
 - **Faster live agent edits.** The open editor holds its bridge tick open, so
   an agent's command lands at once instead of at the next 750 ms tick, and a
   background tab stays connected. `slide.py` reads the open deck without its

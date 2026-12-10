@@ -279,4 +279,11 @@ export const zhHans: Catalog = {
   "Laptops may skip ahead ✓": "允许笔记本电脑往前翻 ✓",
   "Laptops can now browse the whole deck": "笔记本电脑现在可以浏览整个演示文稿",
   "Laptops can look back, never past the furthest slide shown": "笔记本电脑可以往回看，不能超过已展示的最远一页",
+  "Show": "显示",
+  "Hide": "隐藏",
+  "Lecturer key…": "讲师密钥…",
+  "Lecturer key saved": "讲师密钥已保存",
+  "Lecturer key removed": "讲师密钥已移除",
+  "The key this computer uses to run the polls: check it or fix a typo. It is never saved into the deck.": "这台电脑运行投票所用的密钥：可在此检查或更正输入错误。它从不保存到演示文稿中。",
+  "The lecturer key this computer uses for the poll service. Fix a typo here, or empty the field to forget the key. It is never saved into the deck.": "这台电脑用于投票服务的讲师密钥。可在此更正输入错误，或清空此栏以忘记密钥。它从不保存到演示文稿中。",
 }

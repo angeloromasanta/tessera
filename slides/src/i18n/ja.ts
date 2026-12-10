@@ -279,4 +279,11 @@ export const ja: Catalog = {
   "Laptops may skip ahead ✓": "ノートPCの先読みを許可 ✓",
   "Laptops can now browse the whole deck": "ノートPCでデッキ全体を閲覧できるようになりました",
   "Laptops can look back, never past the furthest slide shown": "ノートPCは前のスライドを見られますが、表示済みの最も先のスライドより先へは進めません",
+  "Show": "表示",
+  "Hide": "隠す",
+  "Lecturer key…": "講師キー…",
+  "Lecturer key saved": "講師キーを保存しました",
+  "Lecturer key removed": "講師キーを削除しました",
+  "The key this computer uses to run the polls: check it or fix a typo. It is never saved into the deck.": "このコンピューターが投票に使うキーです。確認や入力ミスの修正ができます。デッキには保存されません。",
+  "The lecturer key this computer uses for the poll service. Fix a typo here, or empty the field to forget the key. It is never saved into the deck.": "このコンピューターが投票サービスに使う講師キーです。ここで入力ミスを直すか、欄を空にしてキーを消去します。デッキには保存されません。",
 }

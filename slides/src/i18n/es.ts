@@ -279,4 +279,11 @@ export const es: Catalog = {
   "Laptops may skip ahead ✓": "Los portátiles pueden adelantarse ✓",
   "Laptops can now browse the whole deck": "Los portátiles ya pueden recorrer toda la presentación",
   "Laptops can look back, never past the furthest slide shown": "Los portátiles pueden volver atrás, nunca pasar de la diapositiva más avanzada mostrada",
+  "Show": "Mostrar",
+  "Hide": "Ocultar",
+  "Lecturer key…": "Clave de docente…",
+  "Lecturer key saved": "Clave de docente guardada",
+  "Lecturer key removed": "Clave de docente eliminada",
+  "The key this computer uses to run the polls: check it or fix a typo. It is never saved into the deck.": "La clave que usa este ordenador para las encuestas: compruébala o corrige una errata. Nunca se guarda en la presentación.",
+  "The lecturer key this computer uses for the poll service. Fix a typo here, or empty the field to forget the key. It is never saved into the deck.": "La clave de docente que usa este ordenador para el servicio de encuestas. Corrige aquí una errata, o vacía el campo para olvidar la clave. Nunca se guarda en la presentación.",
 }

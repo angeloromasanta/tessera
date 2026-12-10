@@ -180,7 +180,14 @@ class CDP:
                       awaitPromise=True)
         return r.get("result", {}).get("value")
 
+    def dismiss_keybox(self) -> bool:
+        if self.eval(DISMISS_KEYBOX):
+            time.sleep(0.3)  # let the box go and the slide repaint
+            return True
+        return False
+
     def key(self, key: str, code: str, vk: int):
+        self.dismiss_keybox()
         for t in ("rawKeyDown", "keyUp"):
             self.call("Input.dispatchKeyEvent", type=t, key=key, code=code,
                       windowsVirtualKeyCode=vk, nativeVirtualKeyCode=vk)
@@ -190,6 +197,15 @@ class CDP:
                       captureBeyondViewport=False)
         path.write_bytes(base64.b64decode(r["data"]))
 
+
+# A deck with polls asks for the lecturer key when the show starts. Shells
+# from 2026-11-30 on ask in a box drawn on the slide (.tessera-keybox), not in
+# a browser prompt: it covers the shot, and while its field has focus it
+# swallows the arrow keys, so every later shot is the same slide. Cancel it
+# (the show goes on without a key, as it would for a person) before every
+# key press and every shot; returns 1 when there was one.
+DISMISS_KEYBOX = ("(() => { const b = document.querySelector('.tessera-keybox button[type=button]:not(.tessera-keybox-show)');"
+                  " if (!b) return 0; b.click(); return 1 })()")
 
 ENTER_SHOW = """
 (() => {
@@ -334,6 +350,7 @@ def run(deck: Path, out_dir: Path, count: int | None, settle: float,
         for i in range(1, n + 1):
             if i in want:
                 time.sleep(settle)
+                cdp.dismiss_keybox()
                 p = out_dir / f"slide-{i:02d}.png"
                 cdp.shot(p)
                 shots.append(p)

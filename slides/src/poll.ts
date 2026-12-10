@@ -106,7 +106,13 @@ let askDismissed = false
 let noKeyPrompts = false
 export function setNoKeyPrompts(on: boolean): void { noKeyPrompts = on }
 
-export function askForLecturerKey(service?: string, auto = false): Promise<boolean> {
+/** How the box is opened. `ask`: a key is needed now (empty is refused).
+ *  `edit`: Present ▾ → Lecturer key… — the saved key is filled in to fix a
+ *  typo; empty forgets it. `optional`: before an export — empty goes on
+ *  without a key (a service with no gate needs none). */
+export type KeyBoxMode = 'ask' | 'edit' | 'optional'
+
+export function askForLecturerKey(service?: string, auto = false, mode: KeyBoxMode = 'ask'): Promise<boolean> {
   if (typeof document === 'undefined' || noKeyPrompts) return Promise.resolve(false)
   if (asking && !asking.box.isConnected) asking.close(false) // its show ended
   if (asking) return asking.done
@@ -117,12 +123,33 @@ export function askForLecturerKey(service?: string, auto = false): Promise<boole
   const form = document.createElement('form')
   const label = document.createElement('label')
   label.textContent = t('Lecturer key')
+  // Masked as it is typed (the key is often typed in front of a room); Show
+  // reveals it to check for a typo.
   const input = document.createElement('input')
   input.type = 'password'
   input.autocomplete = 'off'
+  input.spellcheck = false
   input.placeholder = t('Paste the key for this poll service')
+  if (mode === 'edit') input.value = before
+  const reveal = document.createElement('button')
+  reveal.type = 'button'
+  reveal.className = 'tessera-keybox-show'
+  reveal.textContent = t('Show')
+  reveal.addEventListener('click', () => {
+    const shown = input.type === 'password'
+    input.type = shown ? 'text' : 'password'
+    reveal.textContent = shown ? t('Hide') : t('Show')
+    input.focus()
+  })
+  const field = document.createElement('div')
+  field.className = 'tessera-keybox-field'
+  field.append(input, reveal)
   const msg = document.createElement('p')
-  msg.textContent = t('This deck’s poll service needs the lecturer key to run audience questions. Enter it once — it is remembered on this computer and never saved into the deck.')
+  msg.textContent = mode === 'edit'
+    ? t('The lecturer key this computer uses for the poll service. Fix a typo here, or empty the field to forget the key. It is never saved into the deck.')
+    : mode === 'optional'
+      ? t('Lecturer key for this deck’s poll service (leave empty if it has none). It stays on this computer.')
+      : t('This deck’s poll service needs the lecturer key to run audience questions. Enter it once — it is remembered on this computer and never saved into the deck.')
   const row = document.createElement('div')
   const cancel = document.createElement('button')
   cancel.type = 'button'
@@ -131,7 +158,7 @@ export function askForLecturerKey(service?: string, auto = false): Promise<boole
   ok.type = 'submit'
   ok.textContent = t('Save')
   row.append(cancel, ok)
-  label.append(input)
+  label.append(field)
   form.append(label, msg, row)
   box.append(form)
 
@@ -163,7 +190,13 @@ export function askForLecturerKey(service?: string, auto = false): Promise<boole
   form.addEventListener('submit', async (ev) => {
     ev.preventDefault()
     const entered = input.value.trim()
-    if (!entered) { input.focus(); return }
+    if (!entered) {
+      if (mode === 'ask') { input.focus(); return }
+      // edit: forget the key; optional: go on without one
+      if (mode === 'edit') setLecturerKey('')
+      close(true)
+      return
+    }
     setLecturerKey(entered)
     ok.disabled = true
     msg.textContent = t('Checking the service…')
@@ -178,6 +211,7 @@ export function askForLecturerKey(service?: string, auto = false): Promise<boole
   })
   ;(document.fullscreenElement ?? document.querySelector('.tessera-present-overlay') ?? document.body).append(box)
   input.focus()
+  if (mode === 'edit') input.select()
   return done
 }
 

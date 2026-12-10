@@ -279,4 +279,11 @@ export const de: Catalog = {
   "Laptops may skip ahead ✓": "Laptops dürfen vorblättern ✓",
   "Laptops can now browse the whole deck": "Laptops können jetzt die ganze Präsentation durchblättern",
   "Laptops can look back, never past the furthest slide shown": "Laptops können zurückblättern, nie über die weiteste gezeigte Folie hinaus",
+  "Show": "Anzeigen",
+  "Hide": "Verbergen",
+  "Lecturer key…": "Dozentenschlüssel…",
+  "Lecturer key saved": "Dozentenschlüssel gespeichert",
+  "Lecturer key removed": "Dozentenschlüssel entfernt",
+  "The key this computer uses to run the polls: check it or fix a typo. It is never saved into the deck.": "Der Schlüssel, mit dem dieser Computer die Umfragen ausführt: prüfen oder einen Tippfehler korrigieren. Er wird nie in der Präsentation gespeichert.",
+  "The lecturer key this computer uses for the poll service. Fix a typo here, or empty the field to forget the key. It is never saved into the deck.": "Der Dozentenschlüssel, den dieser Computer für den Umfragedienst verwendet. Korrigiere hier einen Tippfehler oder leere das Feld, um den Schlüssel zu vergessen. Er wird nie in der Präsentation gespeichert.",
 }
