@@ -39,6 +39,8 @@
   var touched = 0;          // when something was last done in this page: it may have edited the deck
   var editWait = 0, editFails = 0;
   var lost = 0;             // until when to show "a change was not kept"
+  var lostWhy = '';         // and why the server did not take it
+  var acts = 0;             // counts every gesture here: a sync notices one made while it ran
 
   function strip(doc) {
     return {
@@ -167,7 +169,14 @@
 
   // The deck on disk, with every asset the editor already holds left out of
   // the download: the server sends hashes, only changed assets are fetched.
+  //
+  // A gesture made while this runs (the downloads take seconds on a phone) is
+  // not the deck's: the sync then stands down so the gesture is written to the
+  // deck first, and never takes it into `base`, where it would count as
+  // already saved and the next sync from disk would undo it (a slide deleted
+  // here coming back).
   async function sync(version) {
+    var acts0 = acts;
     var next = await get(BASE + '/doc', 'json');
     if (next.rest !== rest) return 'reload';
     var cur = (await app().agent.read()).doc;
@@ -185,6 +194,7 @@
     }
     Object.assign(assets, next.inline || {});
     next.doc.assets = assets;
+    if (acts !== acts0) return 'busy';   // write the gesture first, then sync again
     var patches = [];
     ROOTS.forEach(function (root) {
       diff(has(cur, root) ? cur[root] : MISSING, has(next.doc, root) ? next.doc[root] : MISSING, [root], patches);
@@ -201,7 +211,9 @@
     if (next.poll !== poll) notice();
     fetched.clear();
     seen = next.version;
-    snapshot((await app().agent.read()).doc);
+    var shown = (await app().agent.read()).doc;
+    // a gesture during the apply: what was agreed is the deck, not the page
+    snapshot(acts === acts0 ? shown : next.doc);
     return 'ok';
   }
 
@@ -284,7 +296,7 @@
       if (!show) b.remove();
       else b.textContent = outbox.size ? 'Request not sent yet — retrying'
         : unsaved ? 'Not saved yet — retrying'
-        : Date.now() < lost ? 'A change was not kept: the deck changed first'
+        : Date.now() < lost ? 'A change was not kept: ' + (lostWhy || 'the deck changed first')
         : 'A request could not be sent — type it again';
     }
   }
@@ -329,14 +341,16 @@
       }
     }
     if (refused) {
-      // not taken (someone changed that slide first, or it cannot be saved):
-      // show the deck's version again
+      // not taken (someone changed that slide first, an agent has claimed it,
+      // or it cannot be saved): show the deck's version again, and say why
+      lostWhy = res ? (res.refused || []).map(function (x) { return x.why; }).filter(Boolean).join('; ')
+        : 'it could not be saved';
       lost = Date.now() + 8000;
       seen = '';
       pending = null;
     }
   }
-  function touch() { touched = Date.now(); }
+  function touch() { touched = Date.now(); acts++; }
   ['pointerup', 'keyup', 'input', 'change', 'paste', 'cut', 'drop'].forEach(function (name) {
     window.addEventListener(name, touch, true);
   });
