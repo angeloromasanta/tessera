@@ -871,8 +871,29 @@ def cmd_requests(args):
     p = Path(args.target)
     uri = p.resolve().as_uri() if p.suffix.lower() == ".html" else None
     deadline = time.time() + args.minutes * 60
+    # A request can also reach the FILE with no editor open: typed on the live
+    # link (tools/live/serve.py records it with `slide.py ask`) or by another
+    # tool. No editor tab reports it to the bridge, so watch the file as well.
+    stamp, known = None, set()
+
+    def open_in_file():
+        nonlocal stamp
+        if uri is None or not p.exists():
+            return None
+        st = p.stat()
+        if (st.st_mtime_ns, st.st_size) == stamp:
+            return None
+        stamp = (st.st_mtime_ns, st.st_size)
+        try:
+            doc = FileDeck(p).doc
+        except (OSError, ValueError, SystemExit):
+            stamp = None   # caught mid-write: read it again next round
+            return None
+        return {c.get("id") for _, _, c, status in _requests(doc) if status == "open"}
+
+    known = open_in_file() or set()
     while time.time() < deadline:
-        r = b.call("/wait", {"file": uri, "timeout": 20}, timeout=35)
+        r = b.call("/wait", {"file": uri, "timeout": 10}, timeout=25)
         ready = r.get("sessions") or []
         if ready:
             time.sleep(1.5)  # let a burst of requests land together
@@ -880,6 +901,14 @@ def cmd_requests(args):
             print(f"new request(s) in {deck.path.name}:")
             _print_requests(deck.doc)
             return
+        now = open_in_file()
+        if now is not None and now - known:
+            time.sleep(1.5)
+            print(f"new request(s) in {p.name}:")
+            _print_requests(open_target(args.target).doc)
+            return
+        if now is not None:
+            known = now
     print(f"no requests in {args.minutes} min; stopped listening (do not re-arm unless asked)")
 
 
