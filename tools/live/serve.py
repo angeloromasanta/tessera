@@ -21,6 +21,9 @@ path is taken from the checkout's folder:
     /<slug>/version    mtime-size of the file: what the open page polls
     /<slug>/doc        the deck's JSON with every asset replaced by its hash
     /<slug>/asset?key=&h=   one asset, refused (409) if it moved on since /doc
+    /<slug>/agent      {"listening": true|false|null}: whether an agent waits for
+                       this deck's requests (the agent bridge's /listening; null =
+                       a bridge too old to say). The page shows it as a pill.
 
 The page does not reload when the file changes. `sync.js` polls /version, and on
 a change fetches /doc, downloads only the assets it does not hold, and applies
@@ -50,6 +53,7 @@ import re
 import subprocess
 import sys
 import threading
+import time
 from pathlib import Path
 from urllib.parse import parse_qs
 
@@ -197,6 +201,35 @@ def asset(slug: str, key: str, h: str = "") -> tuple:
         # the file moved on between /doc and this request: the page starts over
         raise Refused(409, "asset changed")
     return _text(200, value)
+
+
+BRIDGE_PY = TOOLS.parent / "scripts" / "agent-bridge.py"
+_AGENT: dict = {}   # file uri -> (when asked, answer); the bridge is asked at most every 3 s
+
+
+def agent(slug: str) -> tuple:
+    """Whether an agent is listening for this deck's requests right now."""
+    uri = _path(slug).resolve().as_uri()
+    hit = _AGENT.get(uri)
+    if hit and time.time() - hit[0] < 3:
+        return _text(200, json.dumps({"listening": hit[1]}), "application/json")
+    listening = False   # no bridge running: no agent can be listening
+    if BRIDGE_PY.exists():
+        try:
+            with _LOCK:
+                if "bridge" not in _AGENT:
+                    import importlib.util
+                    spec = importlib.util.spec_from_file_location("tessera_agent_bridge", BRIDGE_PY)
+                    mod = importlib.util.module_from_spec(spec)
+                    spec.loader.exec_module(mod)
+                    _AGENT["bridge"] = mod
+            listening = bool(_AGENT["bridge"].call("/listening", {"file": uri}, timeout=2).get("listening"))
+        except OSError:
+            listening = False   # not running
+        except Exception:
+            listening = None    # a bridge from before /listening: unknown
+    _AGENT[uri] = (time.time(), listening)
+    return _text(200, json.dumps({"listening": listening}), "application/json")
 
 
 SLIDE_PY = TOOLS / "slide.py"
@@ -427,6 +460,8 @@ def serve(method, path, key="", body=b"", prefix="", query="") -> tuple:
             return _text(200, _version(_path(slug)))
         if what == "doc":
             return doc(slug)
+        if what == "agent":
+            return agent(slug)
         if what == "asset":
             q = parse_qs(query)
             return asset(slug, (q.get("key") or [""])[0], (q.get("h") or [""])[0])

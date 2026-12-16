@@ -19,6 +19,7 @@ import { postChangedTexts, renderSlide, sameLook, slideLook, watchEmbedTexts } f
 import { ICONS } from '../icons'
 import { t } from '../i18n'
 import type { AskBar, RequestList } from './ask'
+import { listenPill } from './ask'
 
 /** Narrow screens, and touch screens up to a small tablet. Decided by the
  *  browser, re-evaluated when it changes (rotation, a resized window). */
@@ -87,7 +88,7 @@ export class PhoneView {
     play.title = t('Slideshow')
     play.setAttribute('aria-label', t('Slideshow'))
     play.addEventListener('click', () => this.present())
-    head.append(this.title, this.counter, play)
+    head.append(this.title, listenPill(), this.counter, play)
     this.root.append(head, this.list, this.dock)
     this.root.hidden = true
     host.appendChild(this.root)

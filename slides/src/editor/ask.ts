@@ -151,12 +151,33 @@ export class AskBar {
   }
 }
 
-/** Whether an agent is waiting for requests (agent-bridge.ts, on each tick). */
-let listening = false
+/** Whether an agent is waiting for requests (agent-bridge.ts on each tick, or
+ *  the live link's sync.js); `told` once anything has said so. */
+let listening = false, told = false
 window.addEventListener('tessera-agent-listening', ((ev: CustomEvent) => {
   listening = !!ev.detail
+  told = true
   window.dispatchEvent(new Event('tessera-ask-state'))
 }) as EventListener)
+
+/** A pill saying whether an agent is listening for the requests typed here:
+ *  hidden until the bridge or the live link has said (a deck opened from disk
+ *  with no agent around shows nothing). */
+export function listenPill(): HTMLElement {
+  const pill = el('span', 'ed-listen')
+  pill.hidden = true
+  const paint = () => {
+    pill.hidden = !told
+    pill.classList.toggle('on', listening)
+    pill.textContent = listening ? t('Agent listening') : t('No agent listening')
+    pill.title = listening
+      ? t('An agent is waiting for requests on this deck: what you type reaches it at once')
+      : t('No agent is waiting for requests right now: what you type is kept until one listens')
+  }
+  window.addEventListener('tessera-ask-state', paint)
+  paint()
+  return pill
+}
 
 // --- the review list: a comment field beside every slide --------------------------
 

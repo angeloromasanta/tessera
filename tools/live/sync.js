@@ -411,5 +411,21 @@
       working = false;
     }
   }
+  // Whether an agent is listening for requests typed here: the editor shows it
+  // (the pill in the top bar, "no agent listening" on a waiting request), as it
+  // does when it is connected to the agent bridge itself.
+  var heard = null;
+  async function listen() {
+    if (!(app() && app().agent)) return;   // the editor loads after this script: tell it once it is there
+    try {
+      var on = (await get(BASE + '/agent', 'json')).listening;
+      if (typeof on === 'boolean' && on !== heard) {
+        heard = on;
+        window.dispatchEvent(new CustomEvent('tessera-agent-listening', { detail: on }));
+      }
+    } catch (err) { /* the server is restarting: the next round asks again */ }
+  }
+  listen();
+  setInterval(listen, 5000);
   setInterval(tick, 1000);
 })();

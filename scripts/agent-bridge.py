@@ -71,7 +71,7 @@ LISTEN_GRACE = 30  # seconds a listener counts as present after its last /wait
 # 2: raw-body /save with a base version (409 on a changed file), pendingIds,
 # one tab per docId. 3: held /tick (`hold`), read options pass through.
 # `start` replaces a running bridge older than this.
-VERSION = 3
+VERSION = 4
 SAVE_VERSION = 2  # the /save wire form the editor may use (see agent-live.md)
 # Longest a /tick is held open waiting for a command (seconds). It stays well
 # inside the 6 s a session counts as live, and `seen` is refreshed while held.
@@ -570,6 +570,10 @@ class Bridge:
                 raise PermissionError("CLI capability required")
             if route == "/sessions":
                 return {"sessions": [{k: v for k, v in s.items() if k != "gen"} for s in self.live()], "version": VERSION}
+            if route == "/listening":
+                # whether an agent waits for this deck's requests (or any deck's):
+                # the live link's page asks, through tools/live/serve.py
+                return {"listening": self.listening(str(body.get("file") or "*"))}
             if route == "/stop":
                 return {"stopping": True}
             if route == "/register":

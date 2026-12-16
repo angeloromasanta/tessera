@@ -452,6 +452,24 @@ a.ed-btn { text-decoration: none; }  /* the update block's "What's new" link is 
   pointer-events: none;
 }
 .ed-toast.show { opacity: 1; transform: translate(-50%, 0); }
+.ed-toast.has-action { pointer-events: auto; display: flex; align-items: center; gap: 14px; padding: 6px 6px 6px 16px; }
+.ed-toast-action {
+  font: inherit; font-weight: 600; color: #fff; background: rgb(255 255 255 / 0.16);
+  border: 0; border-radius: 999px; padding: 4px 12px; cursor: pointer;
+}
+.ed-toast-action:hover { background: rgb(255 255 255 / 0.28); }
+.ed-listen {
+  display: inline-flex; align-items: center; gap: 6px; flex: none; white-space: nowrap;
+  font-size: 12.5px; color: var(--muted); padding: 3px 10px 3px 8px; border-radius: 999px;
+  background: #f1f3f6;
+}
+.ed-listen::before { content: ''; width: 7px; height: 7px; border-radius: 50%; background: #a8b0bc; }
+.ed-listen.on { color: #166534; background: #e7f6ec; }
+.ed-listen.on::before { background: #16a34a; box-shadow: 0 0 0 3px rgb(22 163 74 / 0.18); }
+.ed-listen[hidden] { display: none; }
+.ed-history { gap: 2px; }
+.ed-history .ed-btn { padding: 6px 7px; }
+.ed-history .ed-btn:disabled { opacity: 0.35; cursor: default; }
 
 /* ————— present overlay ————— */
 

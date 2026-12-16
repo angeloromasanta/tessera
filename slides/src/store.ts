@@ -12,6 +12,7 @@ export type StoreEvent =
   | 'selection'  // selected element ids changed
   | 'dirty'      // dirty flag changed
   | 'historyConflict'
+  | 'history'    // what undo/redo can do changed (the toolbar's buttons)
 
 type Listener = () => void
 
@@ -141,6 +142,7 @@ export class Store {
     this.undoStack.push(step)
     if (this.undoStack.length > MAX_UNDO) this.undoStack.shift()
     this.redoStack.length = 0
+    this.emit('history')
   }
 
   /** End the local gesture before applying externally authored changes. */
@@ -185,6 +187,7 @@ export class Store {
     this.emit('doc')
     if (event !== 'doc') this.emit(event)
     if (this.pending?.touched) this.finishHistory()
+    this.emit('history')
   }
 
   /** Forget every undo/redo step — the document became a different deck
@@ -193,6 +196,20 @@ export class Store {
     this.undoStack.length = 0
     this.redoStack.length = 0
     this.pending = null
+    this.emit('history')
+  }
+
+  /** A gesture that changed nothing leaves an empty step: it does not count. */
+  get canUndo() { return this.undoStack.some((e) => e.patches.length > 0) }
+  get canRedo() { return this.redoStack.some((e) => e.patches.length > 0) }
+  /** The step the next undo takes back: a caller that offered "Undo" for one
+   *  gesture checks it is still on top before undoing (undoIf). */
+  get lastStep(): object | undefined {
+    this.sealHistory()
+    return this.undoStack[this.undoStack.length - 1]
+  }
+  undoIf(step: object | undefined) {
+    if (step && this.lastStep === step) this.undo()
   }
 
   undo() { this.restore(this.undoStack, this.redoStack) }
@@ -201,8 +218,10 @@ export class Store {
   private restore(from: HistoryEntry[], to: HistoryEntry[]) {
     if (this.readOnly) return
     this.sealHistory()
+    // a gesture that changed nothing: skip it, so one undo always does something
+    while (from.length && !from[from.length - 1].patches.length) from.pop()
     const step = from[from.length - 1]
-    if (!step) return
+    if (!step) { this.emit('history'); return }
     // applyPatches works on a copy, so `current` stays the pre-restore doc
     const current = this.doc, slideId = this.slide?.id
     let next: TesseraDoc
@@ -226,6 +245,7 @@ export class Store {
     this.emit('slides')
     this.emit('current')
     this.emit('selection')
+    this.emit('history')
   }
 
   setDirty(dirty: boolean) {

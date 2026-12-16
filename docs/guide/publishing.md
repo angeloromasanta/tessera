@@ -177,10 +177,20 @@ The link is the deck, in both directions, and the page never reloads for it:
 - **Where both sides changed the same thing, the deck wins.** Edits are
   compare-and-set per slide: a slide an agent changed first, or has claimed,
   is refused, the page shows the deck's version again and says "A change was
-  not kept". The other slides of the same edit are saved.
+  not kept" and why. The other slides of the same edit are saved.
 - **Unsaved work is never synced over.** While a request or an edit has not
   reached the server the page holds its sync; a red pill says "Not saved yet —
-  retrying" when the server cannot be reached.
+  retrying" when the server cannot be reached. A gesture made while a sync is
+  still downloading makes that sync stand down and is written first
+  (`scripts/test-live-sync.py`).
+- **Undo works there too.** The bin deletes a slide in one tap; the toast
+  "Slide deleted · Undo" and the top bar's undo/redo buttons (⌘Z / ⌘⇧Z) take
+  it back, and each step is written to the file like any edit
+  (`scripts/test-live-undo.py`).
+- **The pill says whether an agent is listening.** The page asks
+  `/<slug>/agent` every 5 s (the agent bridge's `/listening` for that deck):
+  "Agent listening" while a `slide.py requests DECK --wait` runs, else "No
+  agent listening", so a request typed there is known to be waiting.
 
 **On a phone it is the way to steer the deck.** A deck on the current shell
 opens there as a vertical scroll of slides with the ask box docked below,

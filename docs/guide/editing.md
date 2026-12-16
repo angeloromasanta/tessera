@@ -137,8 +137,9 @@ deck, so it waits for whichever agent opens the deck next:
 - **While the deck is open live:** run a listener in the background,
   `slide.py requests DECK.html --wait` (timeout 2 h; in an agent harness, a
   background shell that notifies you when it exits, such as Claude Code's
-  `run_in_background`, never a foreground call that blocks the session). The editor shows "An
-  agent is listening" while it runs. When it exits it has printed the new
+  `run_in_background`, never a foreground call that blocks the session). The editor's top bar
+  shows "Agent listening" while it runs (on the live link too), "No agent
+  listening" otherwise. When it exits it has printed the new
   requests: **mark each one working**
   (`slide.py reply DECK.html REQ_ID "" --status working`), **then re-arm**,
   then serve them. It gives up by itself after 115 quiet minutes; do not

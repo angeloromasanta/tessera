@@ -85,6 +85,10 @@ Every sent request also fires `window` event `tessera-request` (`{slideId,
 request}`, `slideId` empty for a whole-deck one) for a page that must carry it elsewhere: a live mirror
 (`tools/live/`) has no bridge and its next disk sync deletes a request
 typed on the phone (verified 2026-10-22) until it forwards that event.
+The other way, `window` event `tessera-agent-listening` (detail: boolean)
+paints the top bar's listen pill and the "no agent listening" marks: the
+agent bridge fires it on each tick, and on a live mirror `sync.js` does from
+`/<slug>/agent` (the bridge's `/listening`).
 
 **Removed on 2026-10-22** (`DECISIONS.md`, "Upstream surface removed"): the
 properties panel (`panels.ts`), insert tools, Share and the relay

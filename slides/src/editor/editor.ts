@@ -11,7 +11,7 @@ import {
 import { injectFonts } from '../fonts'
 import { renderThumbnail } from '../render'
 import { SlideCanvas } from './canvas'
-import { AskBar, NewSlidePrompt, NotesView, RequestList, RowAsk, agentNameOf, requestOrbs } from './ask'
+import { AskBar, NewSlidePrompt, NotesView, RequestList, RowAsk, agentNameOf, listenPill, requestOrbs } from './ask'
 import { requestStatus } from '../requests'
 import { PhoneView, watchPhone } from './phone'
 import { exportFrozenCopy } from './export-frozen'
@@ -162,7 +162,7 @@ export class Editor {
     const actions = div('ed-group ed-group-right')
     this.agentStatus = div('ed-agent-status')
     this.agentStatus.hidden = true
-    actions.append(this.agentStatus, this.saveButton(), this.presentButton())
+    actions.append(this.historyButtons(), listenPill(), this.agentStatus, this.saveButton(), this.presentButton())
     bar.append(title, actions)
 
     // main area: [the review list: a comment field beside every slide, the
@@ -293,6 +293,26 @@ export class Editor {
     this.store.on('doc', paint)
     this.store.on('slides', () => queueMicrotask(paint))
     paint()
+  }
+
+  /** Undo and redo for a pointer without a keyboard (⌘Z / ⌘⇧Z do the same);
+   *  greyed out when there is nothing to undo or redo. */
+  private historyButtons(): HTMLElement {
+    const group = div('ed-group ed-history')
+    const mac = /Mac|iPhone|iPad/.test(navigator.platform)
+    const undo = btn(ICONS.undo, '', () => this.store.undo(), mac ? t('Undo (⌘Z)') : t('Undo (Ctrl+Z)'))
+    const redo = btn(ICONS.redo, '', () => this.store.redo(), mac ? t('Redo (⌘⇧Z)') : t('Redo (Ctrl+Y)'))
+    undo.setAttribute('aria-label', t('Undo'))
+    redo.setAttribute('aria-label', t('Redo'))
+    const paint = () => {
+      ;(undo as HTMLButtonElement).disabled = !this.store.canUndo
+      ;(redo as HTMLButtonElement).disabled = !this.store.canRedo
+    }
+    this.store.on('history', paint)
+    paint()
+    group.hidden = this.store.readOnly
+    group.append(undo, redo)
+    return group
   }
 
   /** Present: the main action. Its menu holds the other ways to present and,
@@ -1235,6 +1255,10 @@ export class Editor {
     }, 'slides')
     this.store.goTo(Math.min(i, this.store.doc.slides.length - 1))
     this.store.emit('current')
+    // one tap on the bin deletes: the toast offers it back
+    const step = this.store.lastStep
+    this.toast(states.length ? t('{n} slides deleted', { n: states.length + 1 }) : t('Slide deleted'),
+      { label: t('Undo'), run: () => this.store.undoIf(step) })
   }
 
   // --- present & save ------------------------------------------------------------------
@@ -1909,16 +1933,27 @@ export class Editor {
 
   // --- toast ------------------------------------------------------------------
 
-  toast(message: string) {
+  /** A short message at the bottom; with `action`, a button that does it (and
+   *  the message stays longer, so there is time to reach it). */
+  toast(message: string, action?: { label: string; run: () => void }) {
     document.querySelector('.ed-toast')?.remove()
     const t = div('ed-toast')
     t.textContent = message
-    document.body.appendChild(t)
-    setTimeout(() => t.classList.add('show'))
-    setTimeout(() => {
+    const hide = () => {
       t.classList.remove('show')
       setTimeout(() => t.remove(), 300)
-    }, 2200)
+    }
+    if (action) {
+      const b = document.createElement('button')
+      b.className = 'ed-toast-action'
+      b.textContent = action.label
+      b.addEventListener('click', () => { action.run(); hide() })
+      t.classList.add('has-action')
+      t.append(b)
+    }
+    document.body.appendChild(t)
+    setTimeout(() => t.classList.add('show'))
+    setTimeout(hide, action ? 8000 : 2200)
   }
 }
 
