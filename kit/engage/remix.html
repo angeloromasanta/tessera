@@ -523,6 +523,8 @@ async function applyNext() {
     drop(waitPill);
     // a failed call: give the ideas another go on the next tick, unless the server says no for good
     if (!(e.status === 400 || e.status === 429)) batch.forEach(i => done.delete(i.iid));
+    // 409: another screen changed the slide meanwhile; take its version quietly and go on
+    if (e.status === 409) { busy = false; await sync(); return; }
     note(e.status === 401 ? 'Enter the lecturer key in the deck to run the slide' : `Could not edit the slide: ${e.message}`);
     await new Promise(r => setTimeout(r, 4000));
   } finally {

@@ -412,7 +412,13 @@ export default async function handler(req, res) {
       const q = await consumeQuota(code, 'remixDay', 'remixCount', day, MAX_PER_DAY())
       if (!q?.ok) return json(res, 429, { error: 'The slide has changed enough for today.' })
       const { state, reply } = await applyBatch(st, fresh, openRouter, new Date().toISOString(), str(b.background, MAX_BACKGROUND))
-      if (!(await saveIf(code, rawRemix, state))) return json(res, 409, { error: 'slide changed while editing — try again' })
+      if (!(await saveIf(code, rawRemix, state))) {
+        // Another screen presenting the same slide applied these ideas meanwhile: not an error.
+        const now = readState(await getPoll(code))
+        const had = new Set(now?.done || [])
+        if (now && fresh.every((i) => had.has(i.iid))) return json(res, 200, { ...view(now), applied: [], skipped: [], dup: true })
+        return json(res, 409, { error: 'slide changed while editing — try again' })
+      }
       return json(res, 200, reply)
     }
 
