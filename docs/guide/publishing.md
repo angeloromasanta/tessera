@@ -125,6 +125,15 @@ the limit back to the speaker). The join
 page (the QR the phones scan) shows "Follow the slides on this device ↗"
 while following is on.
 
+Beside the slides, each laptop has a panel (on the right of a wide screen,
+over the slides on a narrow one; × hides it, "Ask ◀" brings it back):
+**Ask**, a chat with the class assistant about the slide being viewed, and
+**Respond**, the join page, for the polls and labs. The assistant knows only
+the slides you have shown: the presenting deck sends each slide's visible
+text with the slide change (no notes, comments or annotation boxes). It
+answers while following is on, up to `ASK_MAX_PER_DAY` questions per join
+code and `ASK_MAX_PER_VIEWER` per laptop (`docs/server-setup.md`).
+
 `publish.py audience DECK.html` builds and uploads the copy: a player
 (`readonly`, own `docId`) with `poll: {session, service, audienceCopy: true}`;
 speaker notes, comments, requests, annotations and `agentNotes` are dropped,

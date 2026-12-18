@@ -2,6 +2,18 @@
 
 ## Unreleased
 
+- **Laptops get a panel beside the slides: Ask and Respond.** The follow view
+  (Present ▾ → Let laptops follow the slides) now docks a panel on the right
+  of a wide screen (over the slides on a narrow one, hideable either way):
+  **Ask** is a chat with the class assistant about the slide being viewed,
+  **Respond** is the room's join page, for the polls and labs. The assistant
+  knows the slides the presenter has shown: the presenting deck sends each
+  slide's visible text with the slide change (never notes, comments or
+  annotation boxes), and a laptop only names the slide. New route
+  `POST /api/ask` (open while the room follows, `ASK_MAX_PER_DAY` 2000 per
+  code, `ASK_MAX_PER_VIEWER` 40 per laptop). Needs the worker deployed, the
+  presenting deck re-hosted and the audience copy republished.
+
 - **Lecturer key in the Present menu.** Present ▾ → Lecturer key… opens the
   key this computer holds, masked, to check or fix a typo (Show reveals it;
   empty forgets it). Every place the key is typed masks it now: the box at

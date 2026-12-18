@@ -668,3 +668,19 @@ session or follow, claiming the code, asking for the lecturer key (S and K are
 inert) and reading poll answers. `audienceLink` is `poll.audienceUrl`, else
 the hosted page's own URL with `#audience`, else none (a file on disk).
 
+**The panel beside the follow view (2026-12-18, `follow-panel.ts`).** With a
+join code and a service, `audienceMode` adds `followPanel`: docked right on a
+screen ≥ 900 px (`body.tessera-follow-docked` shrinks the show's overlay by
+`--tf-w`; a `resize` event re-lays Reveal), over the slides below that
+(`tessera-follow-over`); × hides it and "Ask ◀" (inside the overlay, so it
+survives fullscreen) brings it back. **Ask** POSTs `/api/ask?s=CODE {slide,
+question, history (last 6 turns), viewer}`; the chat lives in sessionStorage
+per code and docId. **Respond** is an iframe of `SERVICE/CODE` (the join page
+hides its own "Follow the slides" link inside a frame); a dot marks a slide
+with a poll. Present's capture-phase keys ignore typing in a field when
+`audienceShow`, or the arrows would change slides. The presenter's
+`arrived()` sends `brief: slideBrief(slide)` (`slide-text.ts`: title, then the
+visible text, tables and poll questions in reading order; never notes,
+comments or annotations; layout tokens dropped) with `deck: doc.title` in the
+same `publishFollow` POST.
+

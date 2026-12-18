@@ -1358,3 +1358,19 @@ cost); a lazy-loading assets dict in Python (json and dict copies bypass
 `__getitem__`, so it would leak or miss silently). Stubs instead: a stub is a
 plain string naming its key, swapped for the real content before any patch
 leaves the CLI, and a stub still present aborts the command.
+
+## 2026-12-18 — the laptops' assistant reads what the presenter showed
+
+The follow view's panel (Ask, Respond; ported from the experimental classroom
+fork's audience view) runs Ask on the poll service, not a local classroom
+server, so it works wherever the deck is presented. What the model is told of
+a slide comes from the presenter: the presenting deck sends `brief {id, title,
+text}` (visible text only, `slide-text.ts`) inside the `/api/follow` POST it
+already makes, and the join code's object keeps the slides shown (`briefPut`,
+at most 300); the pushed follow message never carries it. Rejected: the
+laptop sending the slide text (anyone could then write the model's brief:
+the rule of `/api/help` and `/api/ai`), and the worker reading the published
+audience copy (multi-MB HTML parsed per question on a 30 s object). The route
+is open while following is on and the presenter moved in the last
+`ASK_OPEN_HOURS` (3). The fork's class notes, listening and question pooling
+stay in the fork: they need the presenter's microphone and a local server.

@@ -34,9 +34,10 @@ import session from './api/session.js'
 import game from './api/game.js'
 import ai from './api/ai.js'
 import follow from './api/follow.js'
+import ask from './api/ask.js'
 import { MAX_GAME_PLAYERS, MAX_GAME_MOVES, MAX_GAME_MOVES_PER_READ } from './api/_lib.js'
 
-export const ROUTES = { poll, answer, upload, blob, summarize, cluster, draw, help, remix, session, game, ai, follow }
+export const ROUTES = { poll, answer, upload, blob, summarize, cluster, draw, help, remix, session, game, ai, follow, ask }
 
 /** Socket tags (hibernation API): the channel a page listens on. `follow`
  *  (a laptop following the slides) hears only the slide on screen, sent in the
@@ -49,6 +50,8 @@ const SIGNAL_EVERY_MS = 400
 
 /** Cap live WebSocket connections per Durable Object. */
 const MAX_WS_PER_SPACE = 1000
+/** Slides kept as text for the laptops' assistant (briefPut). */
+const MAX_BRIEFS = 300
 
 /** Retention window for idle Durable Objects (30 days); enforced via alarm(). */
 const RETENTION_MS = 30 * 24 * 3600_000
@@ -386,7 +389,9 @@ export class Space extends DurableObject {
   /** Store the slide on screen and push it to every following laptop. Only a
    *  change of `on` or `url` wakes the join pages (the default channel), so the
    *  phones are not re-read at every slide. */
-  followSet(next) {
+  followSet(next, { brief = null, deck = '' } = {}) {
+    if (brief) this.briefPut(brief)
+    if (deck) this.sql.exec(`INSERT OR REPLACE INTO kv (k, v) VALUES ('followDeck', ?)`, JSON.stringify(deck))
     const prev = this.followGet()
     // a toggle from the editor sends no slide: keep where the show is
     const f = { ...next, at: new Date().toISOString() }
@@ -398,6 +403,28 @@ export class Space extends DurableObject {
     for (const ws of this.ctx.getWebSockets('follow')) { try { ws.send(msg) } catch {} }
     if (!prev || prev.on !== f.on || (prev.url ?? '') !== (f.url ?? '')) this.changed()
     return f
+  }
+
+  /** The slides the presenter has shown, as text for the laptops' assistant
+   *  (src/api/ask.js): one row per slide, the order they were first shown in,
+   *  at most MAX_BRIEFS (the oldest goes first). */
+  briefPut(b) {
+    const order = (this.kvGet('briefOrder') ?? []).filter((id) => id !== b.id)
+    order.push(b.id)
+    while (order.length > MAX_BRIEFS) this.sql.exec(`DELETE FROM kv WHERE k = ?`, 'brief:' + order.shift())
+    this.sql.exec(`INSERT OR REPLACE INTO kv (k, v) VALUES (?, ?)`, 'brief:' + b.id, JSON.stringify({ title: b.title, text: b.text }))
+    this.sql.exec(`INSERT OR REPLACE INTO kv (k, v) VALUES ('briefOrder', ?)`, JSON.stringify(order))
+  }
+
+  /** `{deck, slides: [{id, title, text}]}` in the order they were shown. */
+  briefs() {
+    const order = this.kvGet('briefOrder') ?? []
+    const slides = []
+    for (const id of order) {
+      const b = this.kvGet('brief:' + id)
+      if (b) slides.push({ id, title: String(b.title ?? ''), text: String(b.text ?? '') })
+    }
+    return { deck: String(this.kvGet('followDeck') ?? ''), slides }
   }
 
   // --- the game layer (docs/game.md) ---------------------------------------------

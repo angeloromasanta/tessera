@@ -176,6 +176,25 @@ try {
   d = await (await get(`/api/session?s=${S2}`)).json()
   assert.equal(d.exists, true); assert.equal(d.active, null); assert.equal(d.follow.url, 'https://example.test/x.html')
 
+  // --- the laptops' assistant: open only while the room follows ---
+  const S3 = ('s' + run + 'g').slice(0, 8)
+  r = await post(`/api/ask?s=${S3}`, { s: S3, slide: 's1', question: 'what is this?' })
+  assert.equal(r.status, 403, 'closed before the speaker shares the slides')
+  const lap3 = socket('s=' + S3 + '&ch=follow')
+  await lap3.opened
+  r = await post('/api/follow', { s: S3, on: true, slide: 's1', furthest: 's1', deck: 'Test deck', brief: { id: 's1', title: 'Skills', text: 'SECRET-ISH slide text' } }, true)
+  assert.equal(r.status, 200)
+  assert.ok(await lap3.waitFor((m) => m.includes('"slide":"s1"')), 'the slide is pushed')
+  assert.equal(lap3.msgs.some((m) => m.includes('slide text') || m.includes('brief')), false, 'the brief never reaches a laptop')
+  lap3.ws.close()
+  assert.equal((await post(`/api/ask?s=${S3}`, { s: S3, slide: 's1', question: '' })).status, 400)
+  assert.equal((await post(`/api/ask?s=${S3}`, { s: S3, slide: 's1', question: 'x'.repeat(900) })).status, 400)
+  r = await post(`/api/ask?s=${S3}`, { s: S3, slide: 's1', question: 'what is a skill?', viewer: 'lap3viewer' })
+  // open now: 200 with a model key in .dev.vars, 502 without one
+  assert.ok(r.status === 200 || r.status === 502, `ask is open while following (${r.status})`)
+  await post('/api/follow', { s: S3, on: false }, true)
+  assert.equal((await post(`/api/ask?s=${S3}`, { s: S3, slide: 's1', question: 'still there?' })).status, 403, 'closed again when following stops')
+
   // --- QR and the join page ---
   r = await get(`/api/qr?c=${S}&fg=1a4c9c`)
   assert.equal(r.status, 200); assert.match(r.headers.get('content-type'), /svg/)

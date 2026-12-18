@@ -655,7 +655,7 @@ let lastFollow = ''
  */
 export async function publishFollow(
   doc: TesseraDoc,
-  state: { on: boolean; slide?: string; furthest?: string },
+  state: { on: boolean; slide?: string; furthest?: string; brief?: { id: string; title: string; text: string } },
   opts: { service?: string; force?: boolean } = {},
 ): Promise<boolean> {
   const session = doc.poll?.session
@@ -663,7 +663,12 @@ export async function publishFollow(
   const host = pollHost(opts.service ? { service: opts.service } : undefined)
   if (!host) return false
   const url = audienceLink(doc)
-  const payload = JSON.stringify({ s: session, on: state.on, ahead: !!doc.poll?.followAhead, slide: state.slide, furthest: state.furthest, url: url || undefined })
+  // `brief`: the slide's visible text, kept by the service for the laptops'
+  // assistant (POST /api/ask); it never rides in what the laptops are pushed
+  const payload = JSON.stringify({
+    s: session, on: state.on, ahead: !!doc.poll?.followAhead, slide: state.slide, furthest: state.furthest, url: url || undefined,
+    ...(state.brief ? { brief: state.brief, deck: doc.title } : {}),
+  })
   if (!opts.force && payload === lastFollow) return true
   lastFollow = payload
   try {

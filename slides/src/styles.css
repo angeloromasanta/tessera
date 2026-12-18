@@ -1721,5 +1721,68 @@ body.ed-phone-on .ed-recover { display: none; }
   transition: opacity .2s, transform .2s;
 }
 .tessera-follow-pill.show { opacity: 1; pointer-events: auto; transform: translateX(-50%); }
+/* The panel beside the slides (follow-panel.ts): Ask and Respond. Docked on a
+   wide screen (the show takes the rest), over the slides on a narrow one. */
+body.tessera-audience { --tf-w: min(400px, 36vw); }
+body.tessera-follow-docked .tessera-present-overlay { right: var(--tf-w); }
+.tessera-follow-panel {
+  position: fixed; top: 0; right: 0; bottom: 0; width: var(--tf-w); z-index: 1001;
+  display: none; flex-direction: column; background: #fff; color: #1c2433;
+  font: 14px/1.45 system-ui, -apple-system, 'Segoe UI', sans-serif; border-left: 1px solid #e3e6ee;
+}
+body.tessera-follow-docked .tessera-follow-panel { display: flex; }
+body.tessera-follow-over .tessera-follow-panel { display: flex; left: 0; width: auto; z-index: 1200; }
+.tf-tabs { display: flex; align-items: stretch; border-bottom: 1px solid #e3e6ee; padding: 0 6px 0 10px; }
+.tf-tab {
+  flex: 1; background: none; border: 0; border-bottom: 2px solid transparent; padding: 12px 4px 10px;
+  font-family: inherit; font-weight: 600; font-size: 14px; line-height: 1; color: #5b6070; cursor: pointer; position: relative;
+}
+.tf-tab.active { color: #2563eb; border-bottom-color: #2563eb; }
+.tf-tab.dot::after {
+  content: ''; position: absolute; top: 9px; margin-left: 5px; width: 7px; height: 7px; border-radius: 50%; background: #e5484d;
+}
+.tf-hide { background: none; border: 0; padding: 0 10px; font: 22px/1 system-ui, sans-serif; color: #8a90a0; cursor: pointer; }
+.tf-hide:hover { color: #1c2433; }
+.tf-pane { flex: 1; min-height: 0; display: none; flex-direction: column; }
+.tf-pane.active { display: flex; }
+.tf-msgs { flex: 1; overflow: auto; padding: 14px 16px; display: flex; flex-direction: column; gap: 10px; }
+.tf-hint { margin: 0; color: #5b6070; font-size: 13px; }
+.tf-msg { padding: 9px 12px; border-radius: 12px; max-width: 92%; overflow-wrap: anywhere; }
+.tf-msg.me { align-self: flex-end; background: #2563eb; color: #fff; white-space: pre-wrap; }
+.tf-msg.ai { align-self: flex-start; background: #f2f4f8; }
+.tf-msg.ai.wait { color: #5b6070; font-style: italic; }
+.tf-msg.ai.err { background: #fff4e5; color: #8a5300; }
+.tf-msg p { margin: 0 0 6px; } .tf-msg p:last-child { margin-bottom: 0; }
+.tf-msg pre { margin: 6px 0; padding: 8px; background: #e7eaf1; border-radius: 6px; white-space: pre-wrap; font-size: 12.5px; }
+.tf-msg code { background: #e7eaf1; border-radius: 4px; padding: 0 3px; font-size: 12.5px; }
+.tf-li { padding-left: 14px; position: relative; margin: 2px 0; }
+.tf-li::before { content: '•'; position: absolute; left: 2px; }
+.tf-on { display: block; font-size: 11px; opacity: .75; margin-bottom: 2px; }
+.tf-form { border-top: 1px solid #e3e6ee; padding: 8px 10px 10px; }
+.tf-ctx { font-size: 11.5px; color: #5b6070; margin: 0 2px 6px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.tf-row { display: flex; gap: 8px; }
+.tf-row textarea {
+  flex: 1; resize: none; border: 1px solid #d5d9e3; border-radius: 8px; padding: 8px 10px; font: inherit; color: inherit; min-height: 44px;
+}
+.tf-row textarea:focus { outline: 2px solid #2563eb33; border-color: #2563eb; }
+.tf-send { background: #2563eb; color: #fff; border: 0; border-radius: 8px; padding: 0 14px; font-family: inherit; font-weight: 600; font-size: 14px; line-height: 1; cursor: pointer; }
+.tf-send:disabled { opacity: .5; cursor: default; }
+.tessera-follow-panel.closed .tf-form { opacity: .6; }
+.tf-respond iframe { flex: 1; border: 0; width: 100%; }
+.tf-open { margin: 0; padding: 8px 16px; font-size: 12px; color: #5b6070; border-bottom: 1px solid #e3e6ee; }
+.tf-open a { color: #2563eb; }
+/* inside the show's overlay, so it is there in fullscreen too */
+.tessera-follow-open {
+  position: absolute; right: 12px; bottom: 18px; z-index: 1100; display: none;
+  font: 600 14px/1 system-ui, sans-serif; color: #fff; background: rgba(20, 24, 30, 0.78);
+  border: 1px solid rgba(255, 255, 255, .25); border-radius: 999px; padding: 10px 16px; cursor: pointer;
+}
+.tessera-follow-open.show { display: block; }
+.tessera-follow-open:hover { background: #2563eb; }
+/* docked: the chip and the way back to the speaker sit on the show, not the screen */
+body.tessera-follow-docked .tessera-follow-pill { left: calc((100% - var(--tf-w)) / 2); }
+body.tessera-follow-docked .tessera-follow-status { right: calc(var(--tf-w) + 12px); }
 /* Present ▾: "Laptops may skip ahead" only while laptops follow */
 .ed-present:not(.has-follow) .ed-follow-only { display: none; }
+.tessera-present-overlay:fullscreen .tessera-follow-status { right: 12px; }
+.tessera-present-overlay:fullscreen .tessera-follow-pill { left: 50%; }

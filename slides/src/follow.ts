@@ -13,6 +13,10 @@
 // is one request; every slide change arrives inside a message on it, so a
 // laptop never polls and never re-reads. Polls are drawn without reading their
 // answers (present.ts audienceShow).
+//
+// Beside the slides, a panel (follow-panel.ts): Ask, a chat with the class
+// assistant about the slide being viewed (POST /api/ask, one request per
+// question), and Respond, the room's join page for the polls and labs.
 
 import type { TesseraDoc } from './model'
 import { pollHost } from './model'
@@ -22,6 +26,7 @@ import { injectFonts } from './fonts'
 import { setNoKeyPrompts } from './poll'
 import { exposeApi } from './legacy'
 import { t } from './i18n'
+import { followPanel } from './follow-panel'
 
 interface FollowState { on: boolean; ahead?: boolean; slide?: string; furthest?: string }
 
@@ -86,6 +91,11 @@ export function audienceMode(doc: TesseraDoc) {
     pill.classList.toggle('show', on && !following && !!current)
   }
 
+  // ——— the panel beside the slides: Ask and Respond ———
+  const session = doc.poll?.session
+  const host = pollHost(doc.poll?.service ? { service: doc.poll.service } : undefined)
+  const panel = session && host ? followPanel(doc, store, { host, session }) : null
+
   // ——— the show ———
   let show: PresentSession | null = null
   const live = {
@@ -102,10 +112,13 @@ export function audienceMode(doc: TesseraDoc) {
         viewing = id
         following = !current || viewing === current
         pill.classList.toggle('show', on && !following && !!current)
+        panel?.viewing(id)
       },
     })
     // inside the show's overlay, so they stay on screen when it goes fullscreen (F)
-    document.querySelector('.tessera-present-overlay')?.append(status, pill)
+    const overlay = document.querySelector('.tessera-present-overlay')
+    overlay?.append(status, pill)
+    if (overlay && panel) overlay.append(panel.opener)
   }
   pill.addEventListener('click', () => { following = true; if (current) show?.goToId(current); paint('live') })
   exposeApi({ format: doc.format, doc, readonly: true })
@@ -131,11 +144,10 @@ export function audienceMode(doc: TesseraDoc) {
       if (on && following && moved) setTimeout(() => show?.goToId(f.slide!), 0)
     }
     paint(on ? 'live' : 'off')
+    panel?.sharing(on)
   }
 
   // ——— the link: one socket, the slide inside each message ———
-  const session = doc.poll?.session
-  const host = pollHost(doc.poll?.service ? { service: doc.poll.service } : undefined)
   if (!session || !host || typeof WebSocket === 'undefined') { paint('none'); return }
   let ws: WebSocket | null = null
   let ping = 0

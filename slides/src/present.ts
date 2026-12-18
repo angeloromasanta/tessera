@@ -14,6 +14,7 @@ import { applyElementFrame, gradientLineCoords, renderPollAsk, renderPollBars, r
 import { activityPageWithTexts, askForLecturerKey, claimSession, ensureLecturerKey, fetchPoll, publishActive, publishActivityHtml, publishFollow, setOnLecturerKey, summarizePoll, type PollAnswer } from './poll'
 import { paintSpeaker, setSpeakerWindow, speakerIdleBody, speakerWindow } from './screens'
 import { t } from './i18n'
+import { slideBrief } from './slide-text'
 import { frameMsg, msgKind } from './legacy'
 
 const MORPH_DURATION = 0.65
@@ -31,6 +32,8 @@ export interface PresentSession {
  *  their answers (each laptop reading them would multiply the service's
  *  requests by the room). Module-level because the poll mount is. */
 let audienceShow = false
+const isField = (el: EventTarget | null) =>
+  el instanceof HTMLElement && (el.tagName === 'INPUT' || el.tagName === 'TEXTAREA' || el.tagName === 'SELECT' || el.isContentEditable)
 
 /** The furthest slide each join code's show has reached in this tab, so a
  *  presenter who leaves and restarts the show does not lock the laptops back
@@ -268,7 +271,9 @@ export function startPresentation(
     furthestBySession.set(session, far)
     clearTimeout(followTimer)
     followTimer = window.setTimeout(() => {
-      void publishFollow(doc, { on: true, slide: id, furthest: doc.slides[far]?.id ?? id }, { service: deckPollService(doc) })
+      const slide = doc.slides[idx]
+      const brief = slide && slide.id === id ? { id, ...slideBrief(slide) } : undefined
+      void publishFollow(doc, { on: true, slide: id, furthest: doc.slides[far]?.id ?? id, brief }, { service: deckPollService(doc) })
     }, 250)
   }
   // true when we adopted a speaker window the EDITOR opened — we drive it but
@@ -744,6 +749,9 @@ export function startPresentation(
   // host-embedded frame) — present mode has no fields, so arrows are always
   // navigation. Handled here exclusively (stopPropagation avoids double-steps).
   const onKeydown = (ev: KeyboardEvent) => {
+    // an audience laptop types into the panel beside the show (follow.ts):
+    // its keys are words there, not slide changes
+    if (audienceShow && isField(ev.target)) return
     if (ev.key === 'Escape') {
       if (deck.isOverview()) return // let Reveal close its overview first
       ev.preventDefault()

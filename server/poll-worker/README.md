@@ -57,7 +57,16 @@ request (its socket) for the whole talk and never re-reads. Only a change of
 `on` or `url` wakes the default channel, so the join page re-reads
 `/api/session`, whose `follow: {on, url}` makes it show "Follow the slides on
 this device"; slide changes never wake the phones. `GET /api/follow?s=CODE`
-returns the stored state.
+returns the stored state. A POST may carry `brief {id, title, text}` (the
+slide's visible text) and `deck` (its title): kept as `kv.brief:<id>` in the
+order shown (`briefOrder`, at most 300) for the laptops' assistant, never
+pushed.
+
+**The laptops' assistant** (`src/api/ask.js`). `POST /api/ask?s=CODE {slide,
+question, history?, viewer?}` → `{answer}`: a fixed system prompt
+(`ASK_CONTEXT`) with THE DECK (titles of the slides shown) and THIS SLIDE (the
+stored brief of `slide`). Open only while `followJson.on` and its `at` is
+within `ASK_OPEN_HOURS`; capped per code and per `viewer` per day.
 
 **The live link** (`live.js`) wraps `fetch` in figures, the deck window, the
 join page and activity pages: a GET to `/api/poll`, `/api/session` or
@@ -84,12 +93,14 @@ can be a secret or a `vars` entry:
 |---|---|---|
 | `PUBLIC_ORIGIN` | the request's host | the address upload links and the QR point to (a custom domain) |
 | `HELP_CONTEXT` | a neutral line | who the lab helper is and who it talks to (the school, the programme) |
+| `ASK_CONTEXT` | a neutral line | who the laptops' class assistant is (the school, the course) |
 | `REMIX_STYLE` | the kit's interactive title | the room, fonts, logos, background and locked column of the interactive title slide, as `- ` lines |
 | `SUMMARY_MODEL` | `anthropic/claude-opus-5` | `/api/summarize` (a deck may override per poll) |
 | `EMBED_MODEL`, `LABEL_MODEL`, `SCORE_MODEL` | `openai/text-embedding-3-small`, `anthropic/claude-sonnet-5`, = label | `/api/cluster` |
-| `HELP_MODEL`, `REMIX_MODEL`, `DRAW_MODEL` | `anthropic/claude-haiku-5.5` | the lab helper, the interactive title, the prompt game (`/api/ai` takes its model from the page's task) |
-| `HELP_MAX_PER_DAY`, `DRAW_MAX_PER_DAY`, `AI_MAX_PER_DAY`, `REMIX_MAX_PER_DAY` | 3000, 2000, 2000, 600 | model calls per code per day |
-| `HELP_OPEN_HOURS`, `DRAW_OPEN_HOURS`, `AI_OPEN_HOURS` | 3 | how long after the slide is shown the audience routes answer |
+| `HELP_MODEL`, `ASK_MODEL`, `REMIX_MODEL`, `DRAW_MODEL` | `anthropic/claude-haiku-5.5` | the lab helper, the interactive title, the prompt game (`/api/ai` takes its model from the page's task) |
+| `HELP_MAX_PER_DAY`, `ASK_MAX_PER_DAY`, `DRAW_MAX_PER_DAY`, `AI_MAX_PER_DAY`, `REMIX_MAX_PER_DAY` | 3000, 2000, 2000, 2000, 600 | model calls per code per day |
+| `ASK_MAX_PER_VIEWER` | 40 | questions per laptop per day |
+| `HELP_OPEN_HOURS`, `ASK_OPEN_HOURS`, `DRAW_OPEN_HOURS`, `AI_OPEN_HOURS` | 3 | how long after the slide is shown the audience routes answer |
 
 ## Limits (Workers Free)
 

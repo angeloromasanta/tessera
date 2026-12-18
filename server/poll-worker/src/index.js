@@ -4,6 +4,8 @@
 //   /api/qr, /api/lecturer  answered here: no storage
 //   /api/live               a WebSocket to the poll or join code's object
 //                           (&ch=follow: a laptop following the slides)
+//   /api/follow, /api/ask   the join code's object (?s=): the slide on screen,
+//                           the laptops' assistant
 //   /api/<route>            forwarded to the object its code names, which runs
 //                           the handler (src/space.js)
 //
@@ -45,7 +47,7 @@ export default {
     if (route === 'lecturer') return runHandler(lecturer, request, { url })
     if (route !== 'live' && !Object.hasOwn(ROUTES, route)) return json(404, { error: 'not found' })
 
-    const isSession = route === 'session' || route === 'follow' || (route === 'live' && url.searchParams.has('s'))
+    const isSession = route === 'session' || route === 'follow' || route === 'ask' || (route === 'live' && url.searchParams.has('s'))
     let code = String(url.searchParams.get(isSession ? 's' : 'c') ?? '').trim().toLowerCase()
     let bodyBytes
     let bodyText

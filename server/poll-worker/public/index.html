@@ -835,12 +835,15 @@ async function submit(text, pressed) {
 
 // --- following the speaker ------------------------------------------------------
 
+const embedded = (() => { try { return window.self !== window.top; } catch { return true; } })();
+
 async function poll() {
   try {
     const r = await fetch('/api/session?s=' + encodeURIComponent(code), { cache: 'no-store' });
     const d = await r.json();
-    // The speaker lets laptops follow the slides: offer them, whatever is asked.
-    const url = d.follow && d.follow.on && /^https?:\/\//i.test(d.follow.url || '') ? d.follow.url : '';
+    // The speaker lets laptops follow the slides: offer them, whatever is asked
+    // (not inside the slides' own Respond panel, which already shows them).
+    const url = d.follow && d.follow.on && /^https?:\/\//i.test(d.follow.url || '') && !embedded ? d.follow.url : '';
     if (url) el.slidesLink.href = url;
     show(el.slidesLink, !!url);
     const next = d.active || null;

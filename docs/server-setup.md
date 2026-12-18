@@ -131,6 +131,7 @@ With `OPENROUTER_API_KEY` set (`npx wrangler secret put OPENROUTER_API_KEY`):
 | summary of open answers | `/api/summarize` 🔒 | `SUMMARY_MODEL` (`anthropic/claude-opus-5`) | one per 10 s |
 | clusters of ideas | `/api/cluster` 🔒 | `EMBED_MODEL`, `LABEL_MODEL`, `SCORE_MODEL` | per press |
 | lab helper for students | `/api/help` | `HELP_MODEL` (`anthropic/claude-haiku-5.5`) | `HELP_MAX_PER_DAY` (3000) |
+| class assistant on following laptops | `/api/ask` | `ASK_MODEL` (`anthropic/claude-haiku-5.5`) | `ASK_MAX_PER_DAY` (2000), `ASK_MAX_PER_VIEWER` (40) |
 | prompt-to-drawing game | `/api/draw` | `DRAW_MODEL` (`anthropic/claude-haiku-5.5`) | `DRAW_MAX_PER_DAY` (2000) |
 | interactive title | `/api/remix` 🔒 | `REMIX_MODEL` (`anthropic/claude-haiku-5.5`) | `REMIX_MAX_PER_DAY` (600) |
 | model calls in games | `/api/ai` | the page's task (`anthropic/claude-haiku-5.5`) | `AI_MAX_PER_DAY` (2000) |
@@ -138,7 +139,7 @@ With `OPENROUTER_API_KEY` set (`npx wrangler secret put OPENROUTER_API_KEY`):
 🔒 = needs the lecturer key. The audience routes answer only for
 `*_OPEN_HOURS` (3) hours after the slide was shown.
 
-Two settings describe your setting to the models:
+Three settings describe your setting to the models (`ASK_CONTEXT`, a neutral line by default, does for the laptops' class assistant what `HELP_CONTEXT` does for the lab helper):
 
 - `HELP_CONTEXT`: who the lab helper is and who it talks to, e.g.
   `You are a patient lab TA for a hands-on AI class at <your school>. The students are <who>, not programmers.`
