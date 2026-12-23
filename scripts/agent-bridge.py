@@ -51,6 +51,20 @@ def _load_legacy():
 legacy = _load_legacy()
 
 
+def _load_recording():
+    """tools/live_recording.py, or None in a copy of the bridge without the tools."""
+    path = Path(__file__).resolve().parent.parent / "tools" / "live_recording.py"
+    if not path.is_file():
+        return None
+    spec = importlib.util.spec_from_file_location("bridge_live_recording", path)
+    mod = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(mod)
+    return mod
+
+
+live_recording = _load_recording()
+
+
 def _env(name):
     return os.environ.get(name) or os.environ.get(legacy.ENV.get(name, ""), "")
 
@@ -71,7 +85,8 @@ LISTEN_GRACE = 30  # seconds a listener counts as present after its last /wait
 # 2: raw-body /save with a base version (409 on a changed file), pendingIds,
 # one tab per docId. 3: held /tick (`hold`), read options pass through.
 # `start` replaces a running bridge older than this.
-VERSION = 4
+# 5: `recording` beside `listening` (tools/live/record.py).
+VERSION = 5
 SAVE_VERSION = 2  # the /save wire form the editor may use (see agent-live.md)
 # Longest a /tick is held open waiting for a command (seconds). It stays well
 # inside the 6 s a session counts as live, and `seen` is refreshed while held.
@@ -368,6 +383,13 @@ class Bridge:
         now = time.time()
         return any(t > now and (f == "*" or f == file) for f, t in self.listeners.items())
 
+    def recording(self, file):
+        """What an editor open from disk shows while an agent records the class:
+        the microphone is on the live link's page, never here."""
+        entry = self.config["files"].get(file)
+        s = live_recording.status(Path(entry["path"])) if live_recording and entry else None
+        return "" if not s else "paused" if s["paused"] else "elsewhere" if s["page"] else "ready"
+
     def prune(self):
         # The bridge runs for days: forget closed tabs and settled commands, or
         # every page reload and every read snapshot stays in memory forever.
@@ -540,7 +562,7 @@ class Bridge:
                 if s["pendingIds"] and (not previous or previous.get("pendingIds") != s["pendingIds"]):
                     self.lock.notify_all()  # wake /wait
                 self.sessions[sid] = s
-                flags = {"listening": self.listening(s["file"]), "saveVersion": SAVE_VERSION, "hold": True}
+                flags = {"listening": self.listening(s["file"]), "recording": self.recording(s["file"]), "saveVersion": SAVE_VERSION, "hold": True}
                 reply = body.get("reply")
                 if isinstance(reply, dict):
                     command = self.commands.get((sid, reply.get("commandId")))

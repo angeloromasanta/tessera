@@ -24,6 +24,8 @@ path is taken from the checkout's folder:
     /<slug>/agent      {"listening": true|false|null}: whether an agent waits for
                        this deck's requests (the agent bridge's /listening; null =
                        a bridge too old to say). The page shows it as a pill.
+                       "recording": null, or who has the microphone while an
+                       agent records the class (record.py beside this file)
 
 The page does not reload when the file changes. `sync.js` polls /version, and on
 a change fetches /doc, downloads only the assets it does not hold, and applies
@@ -35,6 +37,10 @@ redrawn in place.
     POST /<slug>/edit      {"patches", "assets"}: what was changed in the page
                            (a slide deleted, added, moved, retyped), written
                            into the deck as slide.py would
+
+    POST /<slug>/mic       {"page", "action"}: a page claims, takes, pauses or
+                           drops the recording's microphone (one page at a time)
+    POST /<slug>/audio?rec=&slide=&at=&ext=   one clip of the recording
 
 Two ways, so the served page is an editor of the deck, not a copy of it: the
 page follows the file, and what is done in the page is written to the file.
@@ -63,6 +69,7 @@ if str(TOOLS) not in sys.path:
     sys.path.insert(0, str(TOOLS))
 import config  # noqa: E402
 import deckio  # noqa: E402
+import live_recording as recording  # noqa: E402
 
 DECKS = HERE / "decks.json"   # --decks replaces it
 SYNC_JS = HERE / "sync.js"
@@ -209,10 +216,11 @@ _AGENT: dict = {}   # file uri -> (when asked, answer); the bridge is asked at m
 
 def agent(slug: str) -> tuple:
     """Whether an agent is listening for this deck's requests right now."""
-    uri = _path(slug).resolve().as_uri()
+    path = _path(slug).resolve()
+    uri, rec = path.as_uri(), recording.status(path)
     hit = _AGENT.get(uri)
     if hit and time.time() - hit[0] < 3:
-        return _text(200, json.dumps({"listening": hit[1]}), "application/json")
+        return _text(200, json.dumps({"listening": hit[1], "recording": rec}), "application/json")
     listening = False   # no bridge running: no agent can be listening
     if BRIDGE_PY.exists():
         try:
@@ -229,7 +237,39 @@ def agent(slug: str) -> tuple:
         except Exception:
             listening = None    # a bridge from before /listening: unknown
     _AGENT[uri] = (time.time(), listening)
-    return _text(200, json.dumps({"listening": listening}), "application/json")
+    return _text(200, json.dumps({"listening": listening, "recording": rec}), "application/json")
+
+
+MAX_CLIP = 8 * 1024 * 1024
+
+
+def mic(slug: str, body: bytes) -> tuple:
+    path = _path(slug).resolve()
+    try:
+        data = json.loads(body.decode("utf-8"))
+        page_id, action = data["page"], data["action"]
+    except (ValueError, KeyError, TypeError):
+        raise Refused(400, "expected {page, action}")
+    if (not isinstance(page_id, str) or not recording.PAGE_RE.match(page_id)
+            or action not in ("claim", "take", "pause", "drop")):
+        raise Refused(400, "bad request")
+    with _LOCK:
+        mine = recording.set_mic(path, page_id, action)
+    return _text(200, json.dumps({"mine": mine}), "application/json")
+
+
+def audio(slug: str, body: bytes, q: dict) -> tuple:
+    """One clip of the recording, kept for record.py, which transcribes it."""
+    path = _path(slug).resolve()
+    rec, slide, at, ext = (((q.get(k) or [""])[0]) for k in ("rec", "slide", "at", "ext"))
+    if not re.match(r"^[0-9]{13}$", at) or ext not in ("webm", "m4a", "ogg") or not ID_RE.match(slide):
+        raise Refused(400, "bad request")
+    if not 0 < len(body) <= MAX_CLIP:
+        raise Refused(413, "empty or too large")
+    if not rec or rec != recording.current(path, recording.GRACE):
+        raise Refused(410, "not recording")
+    recording.write(recording.folder(path) / rec / "clips" / f"{at}-{slide}.{ext}", body)
+    return _text(200, json.dumps({"kept": len(body)}), "application/json")
 
 
 SLIDE_PY = TOOLS / "slide.py"
@@ -439,12 +479,16 @@ def edit(slug: str, body: bytes) -> tuple:
 
 def serve(method, path, key="", body=b"", prefix="", query="") -> tuple:
     parts = [p for p in path.split("/") if p]
-    if method == "POST" and len(parts) == 2 and parts[1] in ("request", "edit"):
+    if method == "POST" and len(parts) == 2 and parts[1] in ("request", "edit", "mic", "audio"):
         # sync.js sends this header; a form on another site cannot (it would
         # need a CORS preflight), so the Access cookie alone writes nothing.
         if key != "deck-request":
             return _text(403, "missing X-Key")
         try:
+            if parts[1] == "mic":
+                return mic(parts[0], body)
+            if parts[1] == "audio":
+                return audio(parts[0], body, parse_qs(query))
             return request(parts[0], body) if parts[1] == "request" else edit(parts[0], body)
         except Refused as e:
             return _text(e.status, e.message)

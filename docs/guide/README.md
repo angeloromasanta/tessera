@@ -18,6 +18,7 @@ here is not repeated in a skill, and a skill's rule is not repeated here.
 | [pictures.md](pictures.md) | finding, generating and swapping slide pictures |
 | [conversion.md](conversion.md) | the pptx → deck pipeline |
 | [publishing.md](publishing.md) | `publish.py`: the students, teach and live targets |
+| [recording.md](recording.md) | recording a class on the live link: the agent hears it and adds slides |
 
 ## Where to start
 

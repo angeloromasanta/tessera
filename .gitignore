@@ -65,3 +65,6 @@ decks/
 
 # Copies tools keep before rewriting a deck (tools/deckio.py backup)
 **/build/backups/
+
+# class recordings (tools/live/record.py): people's voices, never committed
+**/build/recording/

@@ -414,16 +414,158 @@
   // Whether an agent is listening for requests typed here: the editor shows it
   // (the pill in the top bar, "no agent listening" on a waiting request), as it
   // does when it is connected to the agent bridge itself.
-  var heard = null;
+  var heard = null, rec = window.__deckRecorder = recorder();
   async function listen() {
     if (!(app() && app().agent)) return;   // the editor loads after this script: tell it once it is there
     try {
-      var on = (await get(BASE + '/agent', 'json')).listening;
+      var agent = await get(BASE + '/agent', 'json'), on = agent.listening;
+      if (agent.recording !== undefined) rec.told(agent.recording);
       if (typeof on === 'boolean' && on !== heard) {
         heard = on;
         window.dispatchEvent(new CustomEvent('tessera-agent-listening', { detail: on }));
       }
     } catch (err) { /* the server is restarting: the next round asks again */ }
+  }
+
+  // Recording a class (tools/live/record.py): while an agent records, ONE page
+  // has the microphone and sends it here in clips, cut every CLIP ms and at
+  // each slide change. A computer that opens the link starts by itself (the
+  // browser asks for the microphone the first time); on a phone, or after a
+  // pause, a click on the pill starts it and another click pauses it. The
+  // editor paints the pill from `tessera-agent-recording` ('on', 'elsewhere',
+  // 'paused', 'ready', '' = no recording) and sends `tessera-record-toggle`.
+  function recorder() {
+    var CLIP = 20000, SETTLE = 1500;
+    var me = pageId(), id = '', stream = null, mr = null, slide = '', next = '', nextAt = 0;
+    var began = 0, queue = [], sending = false, starting = false, refused = false, shown = null, state = '';
+
+    function pageId() {
+      var k = 'tessera-page', v = '';
+      try { v = sessionStorage.getItem(k) || ''; } catch (err) { /* private mode */ }
+      if (!v) {
+        v = Array.from(crypto.getRandomValues(new Uint8Array(8)), function (x) { return x.toString(16).padStart(2, '0'); }).join('');
+        try { sessionStorage.setItem(k, v); } catch (err) { /* this load only */ }
+      }
+      return v;
+    }
+    function show(s) {
+      state = s;
+      if (s === shown) return;
+      shown = s;
+      window.dispatchEvent(new CustomEvent('tessera-agent-recording', { detail: s }));
+    }
+    async function mic(action) {
+      var r = await fetch(BASE + '/mic', {
+        method: 'POST', cache: 'no-store', keepalive: true,
+        headers: { 'Content-Type': 'application/json', 'X-Key': 'deck-request' },
+        body: JSON.stringify({ page: me, action: action }),
+      });
+      return r.ok && (await r.json()).mine;
+    }
+    // the slide in the room: the show's when one runs, else the editor's
+    function here() {
+      var s = document.querySelector('.tessera-present-overlay .slides section.present[data-slide-id]');
+      if (s) return s.dataset.slideId;
+      try { return app().agent.read({ assets: [] }).currentSlideId || ''; } catch (err) { return ''; }
+    }
+    function begin() {
+      if (!stream) return;
+      var kind = ['audio/webm;codecs=opus', 'audio/mp4', 'audio/ogg'].find(function (t) { return MediaRecorder.isTypeSupported(t); });
+      var r = new MediaRecorder(stream, kind ? { mimeType: kind } : {}), parts = [], at = Date.now(), on = slide, to = id;
+      r.ondataavailable = function (e) { if (e.data.size) parts.push(e.data); };
+      r.onstop = function () {
+        var type = r.mimeType || kind || 'audio/webm';
+        if (parts.length) {
+          queue.push({ rec: to, slide: on || 'none', at: at, body: new Blob(parts, { type: type }),
+            ext: type.indexOf('mp4') >= 0 ? 'm4a' : type.indexOf('ogg') >= 0 ? 'ogg' : 'webm' });
+          flush();
+        }
+      };
+      began = at;
+      mr = r;
+      r.start();
+    }
+    function cut() {
+      var old = mr;
+      mr = null;
+      begin();   // the next clip starts before this one ends: no word falls between
+      if (old && old.state !== 'inactive') old.stop();
+    }
+    async function flush() {   // in order; a lost connection keeps the clips and tries again
+      if (sending) return;
+      sending = true;
+      try {
+        while (queue.length) {
+          var c = queue[0];
+          var r = await fetch(BASE + '/audio?rec=' + encodeURIComponent(c.rec) + '&slide=' + encodeURIComponent(c.slide)
+            + '&at=' + c.at + '&ext=' + c.ext, { method: 'POST', cache: 'no-store', headers: { 'X-Key': 'deck-request' }, body: c.body });
+          if (!r.ok && r.status !== 400 && r.status !== 404 && r.status !== 410 && r.status !== 413) break;
+          if (!r.ok) console.warn('[deck-preview] clip not taken', r.status);
+          queue.shift();
+        }
+      } catch (err) { /* offline: the next round tries again */ } finally { sending = false; }
+    }
+    async function start(action) {
+      if (stream || starting) return;
+      starting = true;
+      try {
+        if (!(await mic(action))) return;
+        var s = await navigator.mediaDevices.getUserMedia({ audio: { echoCancellation: true, noiseSuppression: true } });
+        if (!id) { s.getTracks().forEach(function (t) { t.stop(); }); return; }
+        stream = s;
+        s.getAudioTracks()[0].addEventListener('ended', function () { if (stream === s) { refused = true; stop('drop'); } });
+        refused = false;
+        slide = here();
+        next = '';
+        begin();
+        show('on');
+      } catch (err) {
+        refused = true;   // no microphone here, or not allowed: a click asks again
+        stream = null;
+        mic('drop').catch(function () {});
+        show('ready');
+        console.warn('[deck-preview] microphone', err);
+      } finally { starting = false; }
+    }
+    function stop(action) {
+      var s = stream, old = mr;
+      stream = mr = null;
+      if (old && old.state !== 'inactive') old.stop();
+      if (s) s.getTracks().forEach(function (t) { t.stop(); });
+      if (action) mic(action).catch(function () {});
+      show(!id ? '' : action === 'pause' ? 'paused' : action ? 'ready' : 'elsewhere');
+    }
+    setInterval(function () {
+      if (queue.length) flush();
+      if (!stream || !mr) return;
+      var now = here();
+      if (!now || now === slide) next = '';
+      else if (now !== next) { next = now; nextAt = Date.now(); }
+      else if (Date.now() - nextAt >= SETTLE) { slide = now; next = ''; cut(); return; }   // clicking through is one clip
+      if (Date.now() - began >= CLIP) cut();
+    }, 500);
+    window.addEventListener('tessera-record-toggle', function () {
+      if (!id) return;
+      if (stream) stop('pause'); else start('take');
+    });
+    window.addEventListener('pagehide', function () { if (stream) stop('drop'); });
+    return {
+      queued: function () { return queue.length; },
+      told: function (r) {
+        id = r ? r.id : '';
+        if (!id) { if (stream) stop(''); refused = false; show(''); return; }
+        if (stream) {
+          if (r.page && r.page !== me) stop('');       // someone clicked on another page
+          else mic('claim').catch(function () {});     // still here
+          return;
+        }
+        if (starting) return;
+        var held = r.page && r.page !== me;
+        show(r.paused ? 'paused' : held ? 'elsewhere' : 'ready');
+        var phone = window.matchMedia('(max-width: 900px), (pointer: coarse)').matches;
+        if (!r.paused && !held && !refused && !phone && document.visibilityState === 'visible') start('claim');
+      },
+    };
   }
   listen();
   setInterval(listen, 5000);

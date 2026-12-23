@@ -466,6 +466,13 @@ a.ed-btn { text-decoration: none; }  /* the update block's "What's new" link is 
 .ed-listen::before { content: ''; width: 7px; height: 7px; border-radius: 50%; background: #a8b0bc; }
 .ed-listen.on { color: #166534; background: #e7f6ec; }
 .ed-listen.on::before { background: #16a34a; box-shadow: 0 0 0 3px rgb(22 163 74 / 0.18); }
+.ed-listen.rec { color: #b42318; background: #fdecea; }
+.ed-listen.rec::before { background: #d92d20; animation: ed-rec 1.6s ease-in-out infinite; }
+.ed-listen.rec-off { color: #92400e; background: #fef3e2; }
+.ed-listen.rec-off::before { background: transparent; box-shadow: inset 0 0 0 2px #d97706; }
+.ed-listen.can { cursor: pointer; }
+@keyframes ed-rec { 50% { box-shadow: 0 0 0 4px rgb(217 45 32 / 0.22); } }
+@media (prefers-reduced-motion: reduce) { .ed-listen.rec::before { animation: none; } }
 .ed-listen[hidden] { display: none; }
 .ed-history { gap: 2px; }
 .ed-history .ed-btn { padding: 6px 7px; }

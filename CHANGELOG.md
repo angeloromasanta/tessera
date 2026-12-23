@@ -2,6 +2,13 @@
 
 ## Unreleased
 
+- **Record a class on the live link.** `tools/live/record.py DECK.html` puts
+  the deck on its live link and records through that page's microphone: the
+  agent running it reads each clip's transcript, tagged with the slide in the
+  room, and can add slides to the running show. The "Agent listening" pill says
+  "Recording" meanwhile; a click pauses. Needs `TESSERA_TRANSCRIBE_URL` and the
+  deck re-hosted (`docs/guide/recording.md`).
+
 - **Laptops get a panel beside the slides: Ask and Respond.** The follow view
   (Present ▾ → Let laptops follow the slides) now docks a panel on the right
   of a wide screen (over the slides on a narrow one, hideable either way):

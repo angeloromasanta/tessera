@@ -199,7 +199,8 @@ The link is the deck, in both directions, and the page never reloads for it:
 - **The pill says whether an agent is listening.** The page asks
   `/<slug>/agent` every 5 s (the agent bridge's `/listening` for that deck):
   "Agent listening" while a `slide.py requests DECK --wait` runs, else "No
-  agent listening", so a request typed there is known to be waiting.
+  agent listening", so a request typed there is known to be waiting. While an
+  agent records the class it says "Recording" ([recording.md](recording.md)).
 
 **On a phone it is the way to steer the deck.** A deck on the current shell
 opens there as a vertical scroll of slides with the ask box docked below,

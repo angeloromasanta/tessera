@@ -14,6 +14,7 @@ Keys:
     TESSERA_CF_SUBDOMAIN  the <sub> of <sub>.workers.dev, for published links
     TESSERA_LIVE_URL      the public address of the live mirror (optional)
     TESSERA_LIVE_LOCAL    the address the mirror server listens on (default http://127.0.0.1:8000)
+    TESSERA_TRANSCRIBE_URL  speech to text for live/record.py: takes a POSTed audio file, answers {"text"}
     TESSERA_AUTHOR        the name written as the author of requests and decks (default: none)
 """
 from __future__ import annotations

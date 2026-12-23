@@ -1374,3 +1374,17 @@ audience copy (multi-MB HTML parsed per question on a 30 s object). The route
 is open while following is on and the presenter moved in the last
 `ASK_OPEN_HOURS` (3). The fork's class notes, listening and question pooling
 stay in the fork: they need the presenter's microphone and a local server.
+
+## 2026-12-23 — recording a class: the page has the microphone, the agent the judgment
+
+The experimental classroom fork's listening half, rebuilt on the live link.
+The fork ran its own server that served the deck, transcribed, and asked a
+small model whether to draft a slide. Here the live link's page only records,
+`tools/live/record.py` only transcribes and prints, and the agent that runs it
+decides and edits with `slide.py`: no second server, no second way to insert a
+slide, no model key. State is files beside the deck (`live_recording.py`)
+because the link's server is mounted by another app and re-loaded at will. One
+page holds the microphone by a lease, so a deck open on two screens is not
+recorded twice. Rejected: recording with the agent's machine's microphone (it
+is rarely the one in the room). Left out: the fork's L key and in-show pill
+(the room would see it), and its question pooling. Notes are the agent's job.

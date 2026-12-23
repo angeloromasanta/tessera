@@ -88,7 +88,7 @@ export function connectAgentBridge(store: Store, flush: () => void, presenting: 
   window.addEventListener('tessera-agent-toggle', () => {
     off = !off
     try { off ? localStorage.setItem(offKey, '1') : localStorage.removeItem(offKey) } catch { /* session only */ }
-    if (off) { disconnect(); setListening(false) }
+    if (off) { disconnect(); setListening(false); setRecording('') }
     status(false)
   })
   let pending: { commandId: string; result: unknown } | null = null
@@ -98,6 +98,14 @@ export function connectAgentBridge(store: Store, flush: () => void, presenting: 
     if (on === heard) return
     heard = on
     window.dispatchEvent(new CustomEvent('tessera-agent-listening', { detail: on }))
+  }
+  // whether an agent records the class through the live link: a page opened
+  // from disk only shows it ('' = no)
+  let recorded = ''
+  const setRecording = (state: string) => {
+    if (state === recorded) return
+    recorded = state
+    window.dispatchEvent(new CustomEvent('tessera-agent-recording', { detail: state }))
   }
   let misses = 0
   // Held ticks (a bridge that says `hold`): the bridge keeps the tick open
@@ -225,6 +233,7 @@ export function connectAgentBridge(store: Store, flush: () => void, presenting: 
         if (pending === sent) pending = null
         status(true)
         setListening(!!body.listening)
+        setRecording(typeof body.recording === 'string' ? body.recording : '')
         spun = !!hold && !body.command && Date.now() - started < 100
         if (body.command) {
           const c = body.command
@@ -238,7 +247,7 @@ export function connectAgentBridge(store: Store, flush: () => void, presenting: 
         }
       } catch {
         // A hold ended early on purpose is not a lost connection.
-        if (ctrl.signal.reason !== 'news') { status(false); setListening(false); delay = 750 }
+        if (ctrl.signal.reason !== 'news') { status(false); setListening(false); setRecording(''); delay = 750 }
       } finally { window.clearTimeout(timer); if (held === ctrl) held = null }
     }
     // Without a bridge, probe quietly: 2 s at first, backing off to 5 s.

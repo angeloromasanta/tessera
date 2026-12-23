@@ -88,7 +88,10 @@ typed on the phone (verified 2026-10-22) until it forwards that event.
 The other way, `window` event `tessera-agent-listening` (detail: boolean)
 paints the top bar's listen pill and the "no agent listening" marks: the
 agent bridge fires it on each tick, and on a live mirror `sync.js` does from
-`/<slug>/agent` (the bridge's `/listening`).
+`/<slug>/agent` (the bridge's `/listening`). `tessera-agent-recording` (detail
+`on`, `elsewhere`, `paused`, `ready` or empty) turns the same pill into the recording
+state, and a click on it fires `tessera-record-toggle` (`tools/live/sync.js`
+has the microphone; `tools/live_recording.py` owns the state files).
 
 **Removed on 2026-10-22** (`DECISIONS.md`, "Upstream surface removed"): the
 properties panel (`panels.ts`), insert tools, Share and the relay

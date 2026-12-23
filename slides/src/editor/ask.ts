@@ -160,20 +160,51 @@ window.addEventListener('tessera-agent-listening', ((ev: CustomEvent) => {
   window.dispatchEvent(new Event('tessera-ask-state'))
 }) as EventListener)
 
-/** A pill saying whether an agent is listening for the requests typed here:
+/** The class recording an agent runs through the live link (tools/live/sync.js;
+ *  agent-bridge.ts for a deck open from disk): 'on' = this page's microphone,
+ *  'elsewhere' = another page's, 'paused', 'ready' = waiting for a microphone,
+ *  '' = none. */
+let recording = ''
+window.addEventListener('tessera-agent-recording', ((ev: CustomEvent) => {
+  recording = String(ev.detail || '')
+  window.dispatchEvent(new Event('tessera-ask-state'))
+}) as EventListener)
+/** Only the live link's page can start or pause the microphone. */
+const canRecord = () => location.protocol !== 'file:'
+
+/** A pill saying whether an agent is listening for the requests typed here,
+ *  or recording the class (a click then pauses or starts the microphone):
  *  hidden until the bridge or the live link has said (a deck opened from disk
  *  with no agent around shows nothing). */
 export function listenPill(): HTMLElement {
   const pill = el('span', 'ed-listen')
   pill.hidden = true
   const paint = () => {
-    pill.hidden = !told
-    pill.classList.toggle('on', listening)
+    const live = recording === 'on' || recording === 'elsewhere'
+    pill.hidden = !told && !recording
+    pill.classList.toggle('on', listening && !recording)
+    pill.classList.toggle('rec', live)
+    pill.classList.toggle('rec-off', !!recording && !live)
+    const click = !!recording && canRecord()
+    pill.classList.toggle('can', click)
+    if (click) { pill.setAttribute('role', 'button'); pill.tabIndex = 0 }
+    else { pill.removeAttribute('role'); pill.removeAttribute('tabindex') }
+    if (recording) {
+      pill.textContent = live ? t('Recording') : recording === 'paused' ? t('Recording paused') : t('Not recording yet')
+      pill.title = recording === 'on' ? t('An agent is recording the class through this microphone. Click to pause.')
+        : recording === 'elsewhere' ? t('An agent is recording the class through another page.')
+        : canRecord() ? t('An agent is ready to record the class. Click to start the microphone here.')
+        : t('An agent is ready to record the class: open the live link to start the microphone.')
+      return
+    }
     pill.textContent = listening ? t('Agent listening') : t('No agent listening')
     pill.title = listening
       ? t('An agent is waiting for requests on this deck: what you type reaches it at once')
       : t('No agent is waiting for requests right now: what you type is kept until one listens')
   }
+  const toggle = () => { if (recording && canRecord()) window.dispatchEvent(new Event('tessera-record-toggle')) }
+  pill.addEventListener('click', toggle)
+  pill.addEventListener('keydown', (ev) => { if (ev.key === 'Enter' || ev.key === ' ') { ev.preventDefault(); ev.stopPropagation(); toggle() } })
   window.addEventListener('tessera-ask-state', paint)
   paint()
   return pill
